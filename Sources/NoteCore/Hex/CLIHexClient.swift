@@ -1,0 +1,279 @@
+import Foundation
+
+public final class CLIHexClient: HexClient, @unchecked Sendable {
+    private let runner: CommandRunner
+    private let pollInterval: Duration
+    private let binaryURLProvider: @Sendable () -> URL?
+    private let environmentProvider: @Sendable () -> [String: String]
+
+    public init(
+        runner: CommandRunner = ProcessCommandRunner(),
+        pollInterval: Duration = .seconds(1.5),
+        binaryPathOverride: String? = nil,
+        binaryURLProvider: (@Sendable () -> URL?)? = nil,
+        environmentProvider: (@Sendable () -> [String: String])? = nil
+    ) {
+        self.runner = runner
+        self.pollInterval = pollInterval
+        let envProvider = environmentProvider ?? { ShellPathResolver.resolvedEnvironment() }
+        self.environmentProvider = envProvider
+        self.binaryURLProvider = binaryURLProvider ?? {
+            ShellPathResolver.findExecutable(named: "hex", overridePath: binaryPathOverride, environment: envProvider())
+        }
+    }
+
+    public func isInstalled() -> Bool {
+        binaryURLProvider() != nil
+    }
+
+    public func status() async throws -> HexStatus {
+        let binary = try requireBinary()
+        let result = try await runHex(binary, arguments: ["status", "--json"], timeout: .seconds(10))
+        if result.exitCode != 0 {
+            return HexStatus(daemonRunning: false, meetingID: nil, meetingState: .idle)
+        }
+        return try Self.parseStatus(from: result.stdout)
+    }
+
+    public func startMeeting() async throws -> MeetingSession {
+        let binary = try requireBinary()
+        let recordResult = try await runHex(binary, arguments: ["meetings", "record"], timeout: .seconds(20))
+        guard recordResult.exitCode == 0 else {
+            let lower = recordResult.stderr.lowercased()
+            if lower.contains("not running") || lower.contains("connection refused") || lower.contains("offline") {
+                throw HexError.daemonNotRunning
+            }
+            throw HexError.commandFailed(code: recordResult.exitCode, stderr: recordResult.stderr)
+        }
+
+        // Prefer meeting id returned in status --json; fall back to "latest" if omitted.
+        if let currentStatus = try? await status(), let activeID = currentStatus.meetingID, !activeID.isEmpty {
+            return MeetingSession(id: activeID, startedAt: Date())
+        }
+        if let parsedID = Self.extractMeetingID(from: recordResult.stdout), !parsedID.isEmpty {
+            return MeetingSession(id: parsedID, startedAt: Date())
+        }
+        return MeetingSession(id: "latest", startedAt: Date())
+    }
+
+    public func stopMeeting(id: String) async throws {
+        let binary = try requireBinary()
+        var args = ["meetings", "stop"]
+        if !id.isEmpty && id != "latest" {
+            args.append(contentsOf: ["--id", id])
+        }
+        let result = try await runHex(binary, arguments: args, timeout: .seconds(20))
+        guard result.exitCode == 0 else {
+            throw HexError.commandFailed(code: result.exitCode, stderr: result.stderr)
+        }
+
+        // Wait until Hex finishes stopping/transcribing so the caller gets the finalized transcript.
+        let deadline = ContinuousClock.now + .seconds(120)
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            if let current = try? await status() {
+                let isBusy = current.meetingState == .stopping
+                    || current.meetingState == .transcribing
+                    || (current.meetingState == .recording && current.meetingID == id)
+                if !isBusy {
+                    return
+                }
+            } else {
+                return
+            }
+            try await Task.sleep(for: pollInterval)
+        }
+    }
+
+    public func fetchTranscript(id: String, fromMs: Int?) async throws -> [TranscriptSegment] {
+        let binary = try requireBinary()
+        var args = ["meetings", "show", id.isEmpty ? "latest" : id, "--json"]
+        if let fromMs, fromMs > 0 {
+            let fromSeconds = fromMs / 1000
+            args.append(contentsOf: ["--from", "\(fromSeconds)"])
+        }
+        let result = try await runHex(binary, arguments: args, timeout: .seconds(15))
+        guard result.exitCode == 0 else {
+            throw HexError.commandFailed(code: result.exitCode, stderr: result.stderr)
+        }
+        return try Self.parseTranscriptEntries(from: result.stdout)
+    }
+
+    public func transcriptStream(session: MeetingSession) -> AsyncThrowingStream<[TranscriptSegment], Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                var merged: [TranscriptSegment] = []
+                var consecutiveFailures = 0
+
+                while !Task.isCancelled {
+                    let fromMs: Int? = merged.last.map { max(0, $0.offsetMs - 5_000) }
+                    do {
+                        let incoming = try await fetchTranscript(id: session.id, fromMs: fromMs)
+                        consecutiveFailures = 0
+                        let updated = Self.mergeSegments(existing: merged, incoming: incoming)
+                        if updated != merged {
+                            merged = updated
+                            continuation.yield(merged)
+                        }
+                    } catch is CancellationError {
+                        break
+                    } catch {
+                        consecutiveFailures += 1
+                        if consecutiveFailures >= 10 {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                    }
+
+                    do {
+                        try await Task.sleep(for: pollInterval)
+                    } catch {
+                        break
+                    }
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    public func openHexApp() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", "Hex"]
+        try process.run()
+    }
+
+    private func requireBinary() throws -> URL {
+        guard let url = binaryURLProvider() else {
+            throw HexError.notInstalled
+        }
+        return url
+    }
+
+    private func runHex(_ binary: URL, arguments: [String], timeout: Duration) async throws -> CommandResult {
+        try await runner.run(
+            executable: binary,
+            arguments: arguments,
+            stdin: nil,
+            workingDirectory: nil,
+            environment: environmentProvider(),
+            timeout: timeout
+        )
+    }
+
+    static func mergeSegments(
+        existing: [TranscriptSegment],
+        incoming: [TranscriptSegment]
+    ) -> [TranscriptSegment] {
+        guard !incoming.isEmpty else { return existing }
+        var result = existing
+        for segment in incoming {
+            let key = (segment.offsetMs, segment.speaker)
+            if let index = result.firstIndex(where: { ($0.offsetMs, $0.speaker) == key }) {
+                result[index] = segment
+            } else {
+                result.append(segment)
+            }
+        }
+        return result.sorted { lhs, rhs in
+            if lhs.offsetMs != rhs.offsetMs {
+                return lhs.offsetMs < rhs.offsetMs
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    static func parseStatus(from jsonString: String) throws -> HexStatus {
+        guard let data = jsonString.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw HexError.invalidResponse("Invalid status JSON")
+        }
+
+        let meetingObj = root["meeting"] as? [String: Any]
+        let meetingID = (meetingObj?["id"] as? String) ?? (root["meeting_id"] as? String)
+        let rawState = (meetingObj?["state"] as? String)
+            ?? (root["state"] as? String)
+            ?? "idle"
+        let normalizedState = rawState.lowercased()
+
+        let runningFlag = (root["running"] as? Bool)
+            ?? (root["daemon_running"] as? Bool)
+            ?? (normalizedState != "offline" && normalizedState != "stopped")
+
+        let state: HexMeetingState
+        switch normalizedState {
+        case "recording": state = .recording
+        case "stopping": state = .stopping
+        case "transcribing": state = .transcribing
+        case "idle", "ready", "offline", "stopped": state = .idle
+        default: state = .unknown
+        }
+
+        return HexStatus(daemonRunning: runningFlag, meetingID: meetingID, meetingState: state)
+    }
+
+    static func parseTranscriptEntries(from jsonString: String) throws -> [TranscriptSegment] {
+        guard let data = jsonString.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw HexError.invalidResponse("Invalid meetings show JSON")
+        }
+
+        let rawEntries = (root["entries"] as? [[String: Any]])
+            ?? (root["segments"] as? [[String: Any]])
+            ?? (root["turns"] as? [[String: Any]])
+            ?? []
+
+        var segments: [TranscriptSegment] = []
+        for entry in rawEntries {
+            guard let text = entry["text"] as? String else { continue }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+
+            let offsetMs: Int
+            if let ms = entry["start_ms"] as? Int {
+                offsetMs = ms
+            } else if let ms = entry["offset_ms"] as? Int {
+                offsetMs = ms
+            } else if let msDouble = entry["start_ms"] as? Double {
+                offsetMs = Int(msDouble)
+            } else {
+                offsetMs = 0
+            }
+
+            let speaker = resolveSpeaker(speaker: entry["speaker"] as? String, source: entry["source"] as? String)
+            segments.append(TranscriptSegment(id: "\(offsetMs)-\(speaker)", offsetMs: offsetMs, speaker: speaker, text: trimmed))
+        }
+        return segments
+    }
+
+    private static func resolveSpeaker(speaker: String?, source: String?) -> String {
+        if let speaker, !speaker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return speaker.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        switch source?.lowercased() {
+        case "microphone", "mic", "you", "local":
+            return "You"
+        case "system", "loopback", "them", "remote":
+            return "Them"
+        case let other? where !other.isEmpty:
+            return other
+        default:
+            return "Speaker"
+        }
+    }
+
+    private static func extractMeetingID(from output: String) -> String? {
+        guard let data = output.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        if let id = root["id"] as? String { return id }
+        if let meeting = root["meeting"] as? [String: Any], let id = meeting["id"] as? String { return id }
+        return nil
+    }
+}

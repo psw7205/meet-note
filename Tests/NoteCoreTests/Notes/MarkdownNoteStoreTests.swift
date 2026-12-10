@@ -1,0 +1,116 @@
+import Foundation
+import NoteCore
+import Testing
+
+struct MarkdownNoteStoreTests {
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("note-store-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func createRecordingNoteSanitizesKoreanEmojiSpecialCharsAndResolvesSameMinuteCollision() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MarkdownNoteStore()
+        var components = DateComponents()
+        components.year = 2026
+        components.month = 12
+        components.day = 10
+        components.hour = 14
+        components.minute = 5
+        components.timeZone = .current
+        let date = try #require(Calendar.current.date(from: components))
+
+        let first = try store.createRecordingNote(
+            in: dir,
+            date: date,
+            title: "팀/주간:미팅 🚀",
+            hexID: "hex-1"
+        )
+        let second = try store.createRecordingNote(
+            in: dir,
+            date: date,
+            title: "팀/주간:미팅 🚀",
+            hexID: "hex-2"
+        )
+
+        #expect(first.fileURL != second.fileURL)
+        #expect(!first.fileURL.lastPathComponent.contains("/"))
+        #expect(!first.fileURL.lastPathComponent.contains(":"))
+        #expect(first.fileURL.lastPathComponent.hasPrefix("2026-12-10_1405-"))
+        #expect(first.fileURL.lastPathComponent.hasSuffix(".md"))
+        #expect(second.fileURL.lastPathComponent.hasSuffix("-2.md"))
+        #expect(FileManager.default.fileExists(atPath: first.fileURL.path))
+        #expect(FileManager.default.fileExists(atPath: second.fileURL.path))
+
+        let reloadedFirst = try String(contentsOf: first.fileURL, encoding: .utf8)
+        #expect(reloadedFirst.contains("hex_id: hex-1"))
+    }
+
+    @Test func loadAllScansOnlyTopLevelMarkdownFilesFlatlySortedByDateDescending() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let subDir = dir.appendingPathComponent("nested", isDirectory: true)
+        let obsidianDir = dir.appendingPathComponent(".obsidian", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: obsidianDir, withIntermediateDirectories: true)
+
+        try "# Nested".write(to: subDir.appendingPathComponent("nested.md"), atomically: true, encoding: .utf8)
+        try "# Obsidian".write(to: obsidianDir.appendingPathComponent("config.md"), atomically: true, encoding: .utf8)
+        try "# Hidden".write(to: dir.appendingPathComponent(".hidden.md"), atomically: true, encoding: .utf8)
+        try "plain text".write(to: dir.appendingPathComponent("readme.txt"), atomically: true, encoding: .utf8)
+
+        let store = MarkdownNoteStore()
+        let olderDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let newerDate = Date(timeIntervalSince1970: 1_700_010_000)
+
+        let older = try store.createRecordingNote(in: dir, date: olderDate, title: "이전 미팅", hexID: "old")
+        let newer = try store.createRecordingNote(in: dir, date: newerDate, title: "최신 미팅", hexID: "new")
+
+        let notes = try store.loadAll(in: dir)
+        #expect(notes.count == 2)
+        #expect(notes[0].fileURL == newer.fileURL)
+        #expect(notes[1].fileURL == older.fileURL)
+    }
+
+    @Test func updateTitleMutatesHeadingOnlyAndKeepsFilenameImmutable() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MarkdownNoteStore()
+        let created = try store.createRecordingNote(in: dir, date: Date(), title: "초기 제목", hexID: "h1")
+        let updated = try store.updateTitle(of: created, to: "확정된 스프린트 제목")
+
+        #expect(updated.fileURL == created.fileURL)
+        #expect(updated.title == "확정된 스프린트 제목")
+        let disk = try String(contentsOf: created.fileURL, encoding: .utf8)
+        #expect(disk.contains("# 확정된 스프린트 제목"))
+    }
+
+    @Test func searchMatchesAcrossTitleSummaryAndTranscriptCaseInsensitively() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MarkdownNoteStore()
+        let n1 = try store.createRecordingNote(in: dir, date: Date(), title: "아키텍처 리뷰", hexID: "1")
+        let n2Base = try store.createRecordingNote(in: dir, date: Date().addingTimeInterval(60), title: "주간 동기화", hexID: "2")
+        let n2 = try store.updateSummary(of: n2Base, summary: "Kubernetes 업그레이드 확정", summarizer: "agy", status: .done)
+        let n3Base = try store.createRecordingNote(in: dir, date: Date().addingTimeInterval(120), title: "1:1 미팅", hexID: "3")
+        let n3 = try store.updateTranscript(
+            of: n3Base,
+            segments: [TranscriptSegment(offsetMs: 1000, speaker: "You", text: "배포 파이프라인 개선")],
+            durationText: "10m",
+            status: .transcribed
+        )
+
+        let all = [n1, n2, n3]
+        #expect(store.search(all, query: "아키텍처").map(\.fileURL) == [n1.fileURL])
+        #expect(store.search(all, query: "kubernetes").map(\.fileURL) == [n2.fileURL])
+        #expect(store.search(all, query: "파이프라인").map(\.fileURL) == [n3.fileURL])
+        #expect(store.search(all, query: "   ").count == 3)
+    }
+}

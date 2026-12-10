@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "running": true,
+  "state": "recording",
+  "meeting": {
+    "id": "1790000500000-1002",
+    "state": "recording"
+  },
+  "transcription": {
+    "transcribed_ms": 42000,
+    "total_ms": 45000
+  }
+}
