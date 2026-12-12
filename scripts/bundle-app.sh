@@ -4,7 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-BUILD_FLAGS=(-c release --product NoteApp)
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+MIN_VERSION="$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)"
+# Swift Build can pass the deployment target as both versions, opting AppKit into legacy UI.
+BUILD_FLAGS=(-c release --product NoteApp --sdk "$(xcrun --sdk macosx --show-sdk-path)"
+    -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_VERSION" -Xlinker "$SDK_VERSION")
 if [[ -n "${SWIFT_BUILD_EXTRA_FLAGS:-}" ]]; then
     # shellcheck disable=SC2206
     BUILD_FLAGS+=(${SWIFT_BUILD_EXTRA_FLAGS})
@@ -16,6 +20,12 @@ BIN_PATH="$BIN_DIR/NoteApp"
 
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "error: built binary not found at $BIN_PATH" >&2
+    exit 1
+fi
+
+LINKED_SDK="$(xcrun vtool -show-build "$BIN_PATH" | awk '$1 == "sdk" {print $2}')"
+if [[ "$LINKED_SDK" != "$SDK_VERSION" ]]; then
+    echo "error: linked macOS SDK $LINKED_SDK, expected $SDK_VERSION" >&2
     exit 1
 fi
 
