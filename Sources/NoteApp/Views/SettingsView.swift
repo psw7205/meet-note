@@ -3,7 +3,7 @@ import NoteCore
 import SwiftUI
 
 struct SettingsView: View {
-    @Bindable var appState: AppState
+    let appState: AppState
     @State private var draft: AppSettings = .default
     @State private var notesDirectoryInput: String = ""
     @State private var hexBinaryPathInput: String = ""
@@ -11,29 +11,29 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            generalTab
-                .tabItem { Label("일반", systemImage: "gearshape") }
+            Tab("일반", systemImage: "gearshape") { generalTab }
 
-            summarizerTab
-                .tabItem { Label("AI 요약", systemImage: "sparkles") }
+            Tab("AI 요약", systemImage: "sparkles") { summarizerTab }
 
-            promptsTab
-                .tabItem { Label("프롬프트", systemImage: "text.quote") }
+            Tab("프롬프트", systemImage: "text.quote") { promptsTab.padding() }
         }
-        .padding(16)
         .onAppear {
             draft = appState.settings
             notesDirectoryInput = appState.settings.notesDirectoryPath
             hexBinaryPathInput = appState.settings.hexBinaryPathOverride ?? ""
         }
         .onChange(of: draft) { _, updated in
-            appState.saveSettings(updated)
+            if updated != appState.settings { appState.saveSettings(updated) }
         }
+    }
+
+    private var canChangePaths: Bool {
+        appState.coordinator.phase == .idle && appState.coordinator.recoverableSession == nil
     }
 
     private var generalTab: some View {
         Form {
-            Section("미팅 노트 저장 폴더 (최상위 .md 플랫 탐색)") {
+            Section("회의록 저장 폴더") {
                 HStack {
                     TextField("폴더 경로", text: $notesDirectoryInput)
                         .onSubmit {
@@ -47,12 +47,13 @@ struct SettingsView: View {
                         pickNotesDirectory()
                     }
                 }
-                Text("Obsidian vault 사용 시 루트가 아니라 전용 하위 폴더(예: Vault/Meetings)를 지정하세요.")
+                .disabled(!canChangePaths)
+                Text("선택한 폴더의 Markdown 파일만 표시합니다. 하위 폴더는 제외됩니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Hex 녹음·전사 코어") {
+            Section("녹음 및 전사") {
                 HStack {
                     Text("상태")
                     Spacer()
@@ -60,7 +61,7 @@ struct SettingsView: View {
                         .foregroundStyle(appState.hexAvailability == .ready ? .green : .orange)
                 }
                 HStack {
-                    TextField("hex 바이너리 경로 (비워두면 PATH 자동 탐색)", text: $hexBinaryPathInput)
+                    TextField("Hex 실행 파일 경로", text: $hexBinaryPathInput)
                         .onSubmit {
                             applyHexBinaryPathInput()
                         }
@@ -69,15 +70,16 @@ struct SettingsView: View {
                     }
                     .disabled(normalizedHexOverride == draft.hexBinaryPathOverride)
                 }
+                .disabled(!canChangePaths || !appState.coordinator.summarizingNoteIDs.isEmpty)
                 HStack {
-                    Button("Hex 앱 / 설정 열기") {
+                    Button("Hex 열기") {
                         appState.openHexApp()
                     }
                     Button("상태 새로고침") {
                         Task { await appState.refreshHexStatus() }
                     }
                 }
-                Text("마이크·시스템 오디오 소스 및 STT 모델·언어 설정은 Hex 앱 설정을 따릅니다.")
+                Text("경로를 비워 두면 Hex를 자동으로 찾습니다. 오디오 입력과 전사 언어는 Hex에서 설정하세요.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -87,7 +89,7 @@ struct SettingsView: View {
 
     private var summarizerTab: some View {
         Form {
-            Section("개인 구독 CLI 요약기") {
+            Section("회의 요약") {
                 Picker("기본 요약기", selection: $draft.selectedPreset) {
                     ForEach(SummarizerPresetID.allCases) { preset in
                         let status = appState.isSummarizerAvailable(preset) ? "사용 가능" : "미설치"
@@ -98,7 +100,7 @@ struct SettingsView: View {
                 Toggle("녹음 종료 후 자동으로 요약 실행", isOn: $draft.autoSummarizeAfterRecording)
 
                 Stepper(
-                    "타임아웃: \(draft.summaryTimeoutSeconds)초",
+                    "제한 시간 \(draft.summaryTimeoutSeconds)초",
                     value: $draft.summaryTimeoutSeconds,
                     in: 30...900,
                     step: 30

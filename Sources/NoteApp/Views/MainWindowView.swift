@@ -5,81 +5,137 @@ struct MainWindowView: View {
     @Bindable var appState: AppState
 
     var body: some View {
-        VStack(spacing: 0) {
-            HexStatusBanner(
-                availability: appState.hexAvailability,
-                onRefresh: { Task { await appState.refreshHexStatus() } },
-                onOpenHex: { appState.openHexApp() }
+        NavigationSplitView {
+            SidebarView(appState: appState)
+                .navigationSplitViewColumnWidth(min: 230, ideal: 275, max: 360)
+        } detail: {
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    WindowNotices(appState: appState)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        RecordingButton(appState: appState)
+                    }
+                }
+        }
+        .searchable(text: $appState.sidebarQuery, placement: .sidebar, prompt: "모든 회의 검색")
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if appState.isViewingLiveRecording {
+            MeetingReader(content: .transcript(appState.coordinator.liveSegments), live: appState.coordinator)
+                .navigationTitle("실시간 전사")
+        } else if let note = appState.selectedNote {
+            NoteDetailView(appState: appState, note: note)
+                .id(note.id)
+        } else if appState.notes.isEmpty {
+            ContentUnavailableView(
+                "첫 회의를 기록하세요", systemImage: "waveform",
+                description: Text("녹음을 시작하면 여기에 실시간 전사가 표시됩니다.")
             )
+        } else {
+            ContentUnavailableView("회의를 선택하세요", systemImage: "doc.text")
+        }
+    }
+}
 
-            if let recovered = appState.coordinator.recoverableSession {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.counterclockwise.circle.fill")
-                        .foregroundStyle(.blue)
-                    Text("이전에 마감되지 않은 녹음 세션이 있습니다\(recovered.note.map { " (\($0.title))" } ?? "").")
-                        .font(.subheadline)
-                    Spacer()
-                    if recovered.hexSessionID != nil {
-                        Button("녹음 이어보기") {
-                            Task {
-                                await appState.coordinator.resumeRecoveredSession(in: appState.settings.notesDirectoryURL)
-                                appState.isViewingLiveRecording = true
-                                appState.selectedNoteID = appState.coordinator.phase.activeNoteID
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    Button("종료 및 마감") {
-                        Task {
-                            await appState.coordinator.finalizeRecoveredSession(
-                                in: appState.settings.notesDirectoryURL,
-                                settings: appState.settings
-                            )
-                            appState.reloadNotes()
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.blue.opacity(0.1))
-                .overlay(alignment: .bottom) { Divider() }
-            }
+struct RecordingButton: View {
+    let appState: AppState
+    var beforeStart: (() -> Void)?
 
-            if let bannerError = appState.bannerError ?? appState.coordinator.lastError {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                    Text(bannerError)
-                        .font(.caption)
-                        .lineLimit(2)
-                    Spacer()
-                    Button("닫기") {
-                        appState.bannerError = nil
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.red.opacity(0.1))
-                .overlay(alignment: .bottom) { Divider() }
-            }
-
-            NavigationSplitView {
-                SidebarView(appState: appState)
-                    .navigationSplitViewColumnWidth(min: 240, ideal: 270, max: 340)
-            } detail: {
-                if appState.isViewingLiveRecording && appState.coordinator.phase.isRecording {
-                    LiveRecordingView(appState: appState)
-                } else if let note = appState.selectedNote {
-                    NoteDetailView(appState: appState, note: note)
-                } else {
-                    ContentUnavailableView(
-                        "미팅을 선택하거나 새 녹음을 시작하세요",
-                        systemImage: "waveform.and.magnifyingglass"
-                    )
-                }
+    var body: some View {
+        let phase = appState.coordinator.phase
+        Button {
+            if phase == .idle { beforeStart?() }
+            Task { await appState.toggleRecording() }
+        } label: {
+            switch phase {
+            case .idle:
+                Label("녹음 시작", systemImage: "record.circle")
+            case .recording:
+                Label("녹음 중지", systemImage: "stop.circle.fill")
+                    .foregroundStyle(.red)
+            case .starting:
+                Label("녹음 준비 중", systemImage: "clock")
+            case .stopping, .finalizing:
+                Label("전사 저장 중", systemImage: "clock")
             }
         }
+        .labelStyle(.titleAndIcon)
+        .disabled(!appState.canToggleRecording)
+        .help(phase.isRecording ? "녹음 중지 (⇧⌘R)" : "녹음 시작 (⇧⌘R)")
+    }
+}
+
+private struct WindowNotices: View {
+    let appState: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if appState.coordinator.phase.isRecording {
+                HStack {
+                    Label("녹음 중", systemImage: "record.circle.fill")
+                        .foregroundStyle(.red)
+                    Text(RecordingCoordinator.formatElapsedClock(seconds: appState.coordinator.elapsedSeconds))
+                        .monospacedDigit()
+                    Spacer()
+                    if !appState.isViewingLiveRecording {
+                        Button("실시간 전사로 돌아가기", action: appState.returnToLiveRecording)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            } else {
+                HexStatusBanner(
+                    availability: appState.hexAvailability,
+                    onRefresh: { Task { await appState.refreshHexStatus() } },
+                    onOpenHex: appState.openHexApp
+                )
+            }
+
+            if let recovered = appState.coordinator.recoverableSession {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("마치지 않은 녹음이 있습니다")
+                        .font(.headline)
+                    if let note = recovered.note {
+                        Text(note.title).lineLimit(1)
+                    }
+                    HStack {
+                        if recovered.hexSessionID != nil {
+                            Button("녹음 이어보기") {
+                                Task {
+                                    await appState.coordinator.resumeRecoveredSession(in: appState.settings.notesDirectoryURL)
+                                    appState.returnToLiveRecording()
+                                }
+                            }
+                        }
+                        Button("종료 및 저장") {
+                            Task {
+                                await appState.coordinator.finalizeRecoveredSession(
+                                    in: appState.settings.notesDirectoryURL, settings: appState.settings
+                                )
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+
+            if let error = appState.bannerError ?? appState.coordinator.lastError {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(error).lineLimit(3).help(error).textSelection(.enabled)
+                    Spacer()
+                    Button("닫기", action: appState.dismissError)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(.regularMaterial)
     }
 }

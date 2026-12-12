@@ -74,6 +74,10 @@ public final class RecordingCoordinator {
         self.flushDebounce = flushDebounce
     }
 
+    public func dismissError() {
+        lastError = nil
+    }
+
     public func startRecording(in directory: URL) async {
         guard phase == .idle else { return }
         lastError = nil
@@ -216,15 +220,7 @@ public final class RecordingCoordinator {
                     status: .done
                 )
                 self.summaryErrors.removeValue(forKey: note.id)
-            } catch is CancellationError {
-                guard isCurrentRun() else { return }
-                _ = try? self.store.updateSummary(
-                    of: currentNote,
-                    summary: currentNote.summaryMarkdown,
-                    summarizer: currentNote.summarizer ?? preset.rawValue,
-                    status: currentNote.summaryMarkdown.isEmpty ? .transcribed : .done
-                )
-            } catch let error as SummaryError where error == .cancelled {
+            } catch let error where error is CancellationError || (error as? SummaryError) == .cancelled {
                 guard isCurrentRun() else { return }
                 _ = try? self.store.updateSummary(
                     of: currentNote,
@@ -255,10 +251,7 @@ public final class RecordingCoordinator {
     }
 
     public func cancelSummarization(for noteID: URL) {
-        if let existing = summaryTasks.removeValue(forKey: noteID) {
-            existing.task.cancel()
-        }
-        summarizingNoteIDs.remove(noteID)
+        summaryTasks[noteID]?.task.cancel()
     }
 
     public func checkRecoverableSession(in directory: URL) async {

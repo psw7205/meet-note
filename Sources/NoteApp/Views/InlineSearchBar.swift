@@ -1,61 +1,56 @@
 import SwiftUI
 
+extension FocusedValues {
+    @Entry var findInMeeting: Binding<Int>?
+}
+
+struct FindInMeetingCommands: Commands {
+    @FocusedValue(\.findInMeeting) private var find
+
+    var body: some Commands {
+        CommandGroup(after: .textEditing) {
+            Button("본문에서 찾기") { find?.wrappedValue += 1 }
+                .keyboardShortcut("f")
+                .disabled(find == nil)
+        }
+    }
+}
+
 struct InlineSearchBar: View {
     @Binding var query: String
     let matchCount: Int
     let currentIndex: Int
-    let onPrevious: () -> Void
-    let onNext: () -> Void
+    let focusRequest: Int
+    let onStep: (Int) -> Void
     let onClose: () -> Void
 
-    @FocusState private var isFocused: Bool
+    @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+        HStack {
+            TextField("본문에서 찾기", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { onStep(1) }
+                .onExitCommand(perform: onClose)
+                .onChange(of: focusRequest, initial: true) { _, _ in focused = true }
 
-            TextField("이 미팅 내용 검색...", text: $query)
-                .textFieldStyle(.plain)
-                .focused($isFocused)
-                .onSubmit {
-                    onNext()
-                }
-                .onExitCommand {
-                    onClose()
-                }
-
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(matchCount == 0 ? "0/0" : "\(currentIndex + 1)/\(matchCount)")
-                    .font(.caption.monospacedDigit())
+            if !query.isEmpty {
+                Text(matchCount == 0 ? "결과 없음" : "\(currentIndex + 1)/\(matchCount)")
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
-
-            Button(action: onPrevious) {
-                Image(systemName: "chevron.up")
+            ControlGroup {
+                Button("이전 결과", systemImage: "chevron.up") { onStep(-1) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("다음 결과", systemImage: "chevron.down") { onStep(1) }
+                    .keyboardShortcut("g")
             }
-            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
             .disabled(matchCount == 0)
-
-            Button(action: onNext) {
-                Image(systemName: "chevron.down")
-            }
-            .buttonStyle(.borderless)
-            .disabled(matchCount == 0)
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(.borderless)
+            Button("완료", action: onClose)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.bar)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-        .onAppear {
-            isFocused = true
-        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
     }
 }

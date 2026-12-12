@@ -3,442 +3,202 @@ import NoteCore
 import SwiftUI
 
 struct NoteDetailView: View {
-    @Bindable var appState: AppState
+    let appState: AppState
     let note: MeetingNote
 
-    enum DetailTab: String, CaseIterable, Identifiable {
-        case summary = "요약"
-        case transcript = "전사 원문"
-        var id: String { rawValue }
-    }
-
-    @State private var activeTab: DetailTab = .summary
-    @State private var draftTitle: String = ""
-    @State private var editingSnapshot: MeetingNote?
-    @FocusState private var isTitleFocused: Bool
-
-    @State private var isSearchVisible = false
-    @State private var searchQuery = ""
-    @State private var currentMatchIndex = 0
+    private enum ReadingMode { case summary, transcript }
+    @State private var section: ReadingMode
     @State private var showErrorDetails = false
+
+    init(appState: AppState, note: MeetingNote) {
+        self.appState = appState
+        self.note = note
+        let showTranscript = note.summaryMarkdown.isEmpty && (!note.transcriptMarkdown.isEmpty || note.status == .recording)
+        _section = State(initialValue: showTranscript ? .transcript : .summary)
+    }
 
     private var isSummarizing: Bool {
         appState.coordinator.summarizingNoteIDs.contains(note.id)
     }
 
-    private var summaryError: String? {
-        appState.coordinator.summaryErrors[note.id]
-    }
-
-    private var transcriptMatches: [TranscriptMatch] {
-        TranscriptSearchEngine.matches(in: note.segments, query: searchQuery)
-    }
-
-    private var summaryMatches: [Range<String.Index>] {
-        TranscriptSearchEngine.matches(in: note.summaryMarkdown, query: searchQuery)
-    }
-
-    private var currentMatchCount: Int {
-        activeTab == .summary ? summaryMatches.count : transcriptMatches.count
+    private var canSummarize: Bool {
+        !isSummarizing && !note.transcriptMarkdown.isEmpty && appState.coordinator.phase.activeNoteID != note.id
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
-
-            if isSearchVisible {
-                InlineSearchBar(
-                    query: $searchQuery,
-                    matchCount: currentMatchCount,
-                    currentIndex: clampedMatchIndex,
-                    onPrevious: { stepMatch(by: -1) },
-                    onNext: { stepMatch(by: 1) },
-                    onClose: {
-                        isSearchVisible = false
-                        searchQuery = ""
-                    }
-                )
-            }
+            NoteHeading(appState: appState, note: note)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
 
             if note.origin == .externalReadOnly {
-                externalReadOnlyView
+                MeetingReader(content: .markdown(note.rawMarkdown))
             } else {
-                managedContentView
-            }
-        }
-        .onAppear {
-            syncDraftState()
-        }
-        .onChange(of: note.id) { _, _ in
-            if let previous = editingSnapshot, previous.id != note.id {
-                appState.updateTitle(of: previous, to: draftTitle)
-                editingSnapshot = nil
-            }
-            appState.coordinator.markEditingTitle(nil)
-            isTitleFocused = false
-            syncDraftState()
-            isSearchVisible = false
-            searchQuery = ""
-            currentMatchIndex = 0
-            showErrorDetails = false
-        }
-        .onChange(of: note.title) { _, newTitle in
-            if !isTitleFocused {
-                draftTitle = newTitle
-            }
-        }
-        .onChange(of: isTitleFocused) { _, focused in
-            if focused {
-                editingSnapshot = note
-                appState.coordinator.markEditingTitle(note.id)
-            } else {
-                let target = editingSnapshot ?? note
-                editingSnapshot = nil
-                appState.updateTitle(of: target, to: draftTitle)
-                appState.coordinator.markEditingTitle(nil)
-            }
-        }
-        .onChange(of: appState.inlineSearchTriggerCount) { _, _ in
-            isSearchVisible = true
-        }
-    }
-
-    private var headerBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                if note.origin == .managed {
-                    TextField("미팅 제목", text: $draftTitle)
-                        .font(.title3.weight(.semibold))
-                        .textFieldStyle(.plain)
-                        .focused($isTitleFocused)
-                        .onSubmit {
-                            appState.updateTitle(of: note, to: draftTitle)
-                            isTitleFocused = false
+                summaryStatus
+                if section == .summary && note.summaryMarkdown.isEmpty {
+                    if !isSummarizing && appState.coordinator.summaryErrors[note.id] == nil {
+                        ContentUnavailableView {
+                            Label("요약이 없습니다", systemImage: "text.alignleft")
+                        } actions: {
+                            Button("요약 생성") {
+                                Task { await appState.summarize(note: note) }
+                            }
+                            .disabled(!canSummarize)
                         }
+                    } else {
+                        Spacer()
+                    }
                 } else {
-                    Text(note.title)
-                        .font(.title3.weight(.semibold))
-                    Label("읽기 전용 (외부 .md)", systemImage: "lock.fill")
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.secondary.opacity(0.15), in: Capsule())
-                        .foregroundStyle(.secondary)
+                    MeetingReader(content: section == .summary ? .markdown(note.summaryMarkdown) : .savedTranscript(note))
                 }
-
-                Spacer()
-
-                if note.origin == .managed {
-                    Menu {
-                        ForEach(SummarizerPresetID.allCases) { preset in
-                            Button {
-                                Task { await appState.summarize(note: note, preset: preset) }
-                            } label: {
-                                let available = appState.isSummarizerAvailable(preset)
-                                Text(available ? "\(preset.displayName)로 요약" : "\(preset.displayName) (미설치)")
-                            }
-                            .disabled(!appState.isSummarizerAvailable(preset))
-                        }
-
-                        if appState.settings.promptPresets.count > 1 {
-                            Divider()
-                            Menu("프롬프트 선택 (\(appState.settings.selectedPreset.displayName))") {
-                                ForEach(appState.settings.promptPresets) { promptPreset in
-                                    Button(promptPreset.name) {
-                                        Task {
-                                            await appState.summarize(
-                                                note: note,
-                                                preset: appState.settings.selectedPreset,
-                                                prompt: promptPreset.body
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(
-                            note.summaryMarkdown.isEmpty ? "요약" : "재요약",
-                            systemImage: "sparkles"
-                        )
-                    }
-                    .disabled(isSummarizing || note.transcriptMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                Button {
-                    isSearchVisible.toggle()
-                    if !isSearchVisible { searchQuery = "" }
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .buttonStyle(.bordered)
-                .help("본문 내 검색 (⌘F)")
-
-                Button {
-                    appState.revealInFinder(note)
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .buttonStyle(.bordered)
-                .help("Finder에서 보기")
-
-                Button {
-                    appState.openInDefaultEditor(note)
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .buttonStyle(.bordered)
-                .help("기본 에디터로 열기")
-
-                Button {
-                    appState.openTerminalAtDirectory(of: note)
-                } label: {
-                    Image(systemName: "terminal")
-                }
-                .buttonStyle(.bordered)
-                .help("터미널에서 폴더 열기")
             }
-
-            HStack(spacing: 10) {
-                Text(Self.metaDateFormatter.string(from: note.date))
-                if let duration = note.durationText {
-                    Text("· \(duration)")
-                }
-                if let summarizer = note.summarizer {
-                    Text("· \(summarizer)")
-                }
-                Spacer()
-                if note.origin == .managed {
-                    Picker("", selection: $activeTab) {
-                        ForEach(DetailTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
+        }
+        .navigationTitle(note.origin == .managed ? "회의록" : "읽기 전용")
+        .toolbar {
+            if note.origin == .managed {
+                ToolbarItem(placement: .principal) {
+                    Picker("보기", selection: $section) {
+                        Text("요약").tag(ReadingMode.summary)
+                        Text("전사 원문").tag(ReadingMode.transcript)
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 200)
+                    .fixedSize()
+                }
+                ToolbarItem {
+                    summaryMenu
                 }
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
-    }
-
-    @ViewBuilder
-    private var managedContentView: some View {
-        VStack(spacing: 0) {
-            if isSummarizing {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("\(appState.settings.selectedPreset.displayName)로 요약 생성 중...")
-                        .font(.subheadline)
-                    Spacer()
-                    Button("취소") {
-                        appState.coordinator.cancelSummarization(for: note.id)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(.blue.opacity(0.1))
-                .overlay(alignment: .bottom) { Divider() }
-            }
-
-            if let errorText = summaryError {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(.red)
-                        Text("요약 실패")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Button(showErrorDetails ? "로그 숨기기" : "상세 보기") {
-                            showErrorDetails.toggle()
-                        }
-                        .buttonStyle(.borderless)
-                        Button("재시도") {
-                            Task { await appState.summarize(note: note) }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    if showErrorDetails {
-                        Text(errorText)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(.red.opacity(0.08))
-                .overlay(alignment: .bottom) { Divider() }
-            }
-
-            switch activeTab {
-            case .summary:
-                summaryTabView
-            case .transcript:
-                transcriptTabView
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var summaryTabView: some View {
-        if note.summaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ContentUnavailableView {
-                Label("아직 요약이 없습니다", systemImage: "sparkles")
-            } description: {
-                Text("개인 구독 CLI(\(appState.settings.selectedPreset.displayName))로 전사 원문을 요약할 수 있습니다.")
-            } actions: {
-                Button("지금 요약 실행") {
-                    Task { await appState.summarize(note: note) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isSummarizing || note.transcriptMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Spacer()
-                        Button {
+            ToolbarItem {
+                Menu("더보기", systemImage: "ellipsis.circle") {
+                    if note.origin == .managed && !note.summaryMarkdown.isEmpty {
+                        Button("요약 복사", systemImage: "doc.on.doc") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(note.summaryMarkdown, forType: .string)
-                        } label: {
-                            Label("요약 복사", systemImage: "doc.on.doc")
-                                .font(.caption)
                         }
-                        .buttonStyle(.bordered)
+                        Divider()
                     }
-
-                    Text(renderedSummary)
-                        .font(.body)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    NoteFileActions(appState: appState, note: note)
                 }
-                .padding(16)
+                .menuIndicator(.hidden)
+                .help("더보기")
             }
         }
+    }
+
+    private var summaryMenu: some View {
+        let label = note.summaryMarkdown.isEmpty ? "요약 생성" : "다시 요약"
+        return Menu(label, systemImage: "sparkles") {
+            ForEach(SummarizerPresetID.allCases) { preset in
+                let available = appState.isSummarizerAvailable(preset)
+                Button(available ? "\(preset.displayName)로 요약" : "\(preset.displayName) (사용 불가)") {
+                    Task { await appState.summarize(note: note, preset: preset) }
+                }
+                .disabled(!available)
+            }
+            if appState.settings.promptPresets.count > 1 {
+                Divider()
+                Menu("프롬프트 선택 (\(appState.settings.selectedPreset.displayName))") {
+                    ForEach(appState.settings.promptPresets) { prompt in
+                        Button(prompt.name) {
+                            Task { await appState.summarize(note: note, prompt: prompt.body) }
+                        }
+                    }
+                }
+            }
+        }
+        .help(label)
+        .disabled(!canSummarize)
     }
 
     @ViewBuilder
-    private var transcriptTabView: some View {
-        if note.segments.isEmpty && note.transcriptMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ContentUnavailableView(
-                "전사 원문이 비어 있습니다",
-                systemImage: "text.alignleft"
-            )
-        } else if !note.segments.isEmpty {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(note.segments.enumerated()), id: \.element.id) { index, segment in
-                            TranscriptSegmentRow(
-                                segment: segment,
-                                highlightQuery: isSearchVisible ? searchQuery : "",
-                                isActiveMatch: activeTranscriptMatchIndex == index
-                            )
-                            .id(segment.id)
-                        }
+    private var summaryStatus: some View {
+        if isSummarizing {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("요약 생성 중…")
+                Spacer()
+                Button("취소") {
+                    appState.coordinator.cancelSummarization(for: note.id)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+        } else if let error = appState.coordinator.summaryErrors[note.id] {
+            HStack(alignment: .top) {
+                DisclosureGroup("요약 실패", isExpanded: $showErrorDetails) {
+                    ScrollView {
+                        Text(error)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(16)
+                    .frame(maxHeight: 100)
                 }
-                .onChange(of: currentMatchIndex) { _, _ in
-                    scrollToTranscriptMatch(proxy: proxy)
+                Button("재시도") {
+                    Task { await appState.summarize(note: note) }
                 }
-                .onChange(of: searchQuery) { _, _ in
-                    currentMatchIndex = 0
-                    scrollToTranscriptMatch(proxy: proxy)
+                .disabled(!canSummarize)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+        }
+    }
+}
+
+private struct NoteHeading: View {
+    let appState: AppState
+    let note: MeetingNote
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if note.origin == .managed {
+                    TextField("회의 제목", text: $draft)
+                        .textFieldStyle(.plain)
+                        .focused($editing)
+                        .onSubmit { editing = false }
+                        .onChange(of: note.title, initial: true) { _, title in
+                            if !editing { draft = title }
+                        }
+                        .onChange(of: editing) { _, focused in
+                            if focused {
+                                appState.coordinator.markEditingTitle(note.id)
+                            } else {
+                                finishEditing()
+                            }
+                        }
+                        .onDisappear(perform: finishEditing)
+                } else {
+                    Text(note.title).lineLimit(2)
                 }
             }
-        } else {
-            ScrollView {
-                Text(note.transcriptMarkdown)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-            }
-        }
-    }
+            .font(.title.weight(.semibold))
 
-    private var externalReadOnlyView: some View {
-        ScrollView {
-            Text(renderedMarkdown(note.rawMarkdown, highlight: isSearchVisible ? searchQuery : ""))
-                .font(.body)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-        }
-    }
-
-    private var renderedSummary: AttributedString {
-        renderedMarkdown(note.summaryMarkdown, highlight: isSearchVisible ? searchQuery : "")
-    }
-
-    private func renderedMarkdown(_ source: String, highlight: String) -> AttributedString {
-        let trimmedHighlight = highlight.trimmingCharacters(in: .whitespacesAndNewlines)
-        var attributed: AttributedString
-        if trimmedHighlight.isEmpty,
-           let parsed = try? AttributedString(
-               markdown: source,
-               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-           )
-        {
-            attributed = parsed
-        } else {
-            attributed = AttributedString(source)
-        }
-
-        if !trimmedHighlight.isEmpty {
-            for range in TranscriptSearchEngine.matches(in: source, query: trimmedHighlight) {
-                if let attrRange = Range(range, in: attributed) {
-                    attributed[attrRange].backgroundColor = .yellow.opacity(0.4)
+            HStack {
+                Text(note.date, format: .dateTime.year().month().day().hour().minute())
+                if note.origin == .externalReadOnly {
+                    Label("읽기 전용", systemImage: "lock")
+                } else {
+                    if let duration = note.durationText { Text("· \(duration)") }
+                    if let summarizer = note.summarizer { Text("· \(summarizer)") }
                 }
             }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
-        return attributed
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var clampedMatchIndex: Int {
-        guard currentMatchCount > 0 else { return 0 }
-        return min(max(0, currentMatchIndex), currentMatchCount - 1)
-    }
-
-    private var activeTranscriptMatchIndex: Int? {
-        guard activeTab == .transcript, !transcriptMatches.isEmpty else { return nil }
-        return transcriptMatches[clampedMatchIndex].segmentIndex
-    }
-
-    private func stepMatch(by delta: Int) {
-        guard currentMatchCount > 0 else { return }
-        currentMatchIndex = (clampedMatchIndex + delta + currentMatchCount) % currentMatchCount
-    }
-
-    private func scrollToTranscriptMatch(proxy: ScrollViewProxy) {
-        guard let segIdx = activeTranscriptMatchIndex, note.segments.indices.contains(segIdx) else { return }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            proxy.scrollTo(note.segments[segIdx].id, anchor: .center)
+    private func finishEditing() {
+        guard appState.coordinator.editingTitleNoteID == note.id else { return }
+        guard let current = appState.notes.first(where: { $0.id == note.id }), current.origin == .managed else {
+            appState.coordinator.markEditingTitle(nil)
+            return
         }
+        appState.updateTitle(of: current, to: draft)
+        draft = appState.notes.first(where: { $0.id == note.id })?.title ?? current.title
     }
-
-    private func syncDraftState() {
-        draftTitle = note.title
-        if note.summaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !note.segments.isEmpty {
-            activeTab = .transcript
-        } else {
-            activeTab = .summary
-        }
-    }
-
-    private static let metaDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter
-    }()
 }

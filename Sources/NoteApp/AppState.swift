@@ -17,9 +17,7 @@ public final class AppState {
     public private(set) var notes: [MeetingNote] = []
     public var sidebarQuery: String = ""
     public var selectedNoteID: URL?
-    public var isViewingLiveRecording: Bool = false
     public private(set) var hexAvailability: HexAvailability = .checking
-    public var inlineSearchTriggerCount: Int = 0
     public var bannerError: String?
 
     public let settingsStore: SettingsStore
@@ -56,6 +54,14 @@ public final class AppState {
         noteStore.search(notes, query: sidebarQuery)
     }
 
+    public var isViewingLiveRecording: Bool {
+        coordinator.phase.isRecording && selectedNoteID == coordinator.phase.activeNoteID
+    }
+
+    public var canToggleRecording: Bool {
+        coordinator.phase.isRecording || (coordinator.phase == .idle && coordinator.recoverableSession == nil)
+    }
+
     public var selectedNote: MeetingNote? {
         guard let selectedNoteID else { return nil }
         return notes.first(where: { $0.id == selectedNoteID })
@@ -78,9 +84,7 @@ public final class AppState {
                 into: notes,
                 preservingTitleOf: coordinator.editingTitleNoteID
             )
-            if let current = selectedNoteID, !notes.contains(where: { $0.id == current }) {
-                selectedNoteID = notes.first?.id
-            } else if selectedNoteID == nil && !isViewingLiveRecording {
+            if !isViewingLiveRecording && selectedNote == nil {
                 selectedNoteID = notes.first?.id
             }
         } catch {
@@ -102,36 +106,33 @@ public final class AppState {
     }
 
     public func toggleRecording() async {
+        guard canToggleRecording else { return }
         if coordinator.phase.isRecording {
-            let activeID = coordinator.phase.activeNoteID
+            selectedNoteID = coordinator.phase.activeNoteID
             await coordinator.stopRecording(settings: settings)
-            isViewingLiveRecording = false
-            reloadNotes()
-            if let activeID {
-                selectedNoteID = activeID
-            }
         } else {
-            await refreshHexStatus()
             await coordinator.startRecording(in: settings.notesDirectoryURL)
             if coordinator.phase.isRecording {
-                isViewingLiveRecording = true
-                selectedNoteID = coordinator.phase.activeNoteID
-                reloadNotes()
-            } else if let err = coordinator.lastError {
-                bannerError = err
+                hexAvailability = .ready
+                returnToLiveRecording()
+            } else {
+                await refreshHexStatus()
             }
         }
     }
 
     public func returnToLiveRecording() {
         guard coordinator.phase.isRecording else { return }
-        isViewingLiveRecording = true
+        sidebarQuery = ""
         selectedNoteID = coordinator.phase.activeNoteID
     }
 
-    public func selectNote(_ note: MeetingNote) {
-        selectedNoteID = note.id
-        isViewingLiveRecording = (coordinator.phase.activeNoteID == note.id && coordinator.phase.isRecording)
+    public func dismissError() {
+        if bannerError != nil {
+            bannerError = nil
+        } else {
+            coordinator.dismissError()
+        }
     }
 
     public func updateTitle(of note: MeetingNote, to newTitle: String) {
@@ -158,10 +159,16 @@ public final class AppState {
             prompt: chosenPrompt,
             settings: settings
         )
-        reloadNotes()
+    }
+
+    public func canTrash(_ note: MeetingNote) -> Bool {
+        note.origin == .managed && coordinator.phase.activeNoteID != note.id
+            && !coordinator.summarizingNoteIDs.contains(note.id)
+            && coordinator.recoverableSession?.note?.id != note.id
     }
 
     public func trashNote(_ note: MeetingNote) {
+        guard canTrash(note) else { return }
         do {
             try noteStore.trash(note)
             if selectedNoteID == note.id {
@@ -230,10 +237,6 @@ public final class AppState {
 
     public func isSummarizerAvailable(_ preset: SummarizerPresetID) -> Bool {
         summarizer.isAvailable(preset: preset, customTemplate: settings.customCommandTemplate)
-    }
-
-    public func triggerInlineSearch() {
-        inlineSearchTriggerCount += 1
     }
 
     private func wireCoordinatorCallbacks() {

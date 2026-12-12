@@ -3,7 +3,7 @@ import NoteCore
 import SwiftUI
 
 struct MenuBarView: View {
-    @Bindable var appState: AppState
+    let appState: AppState
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -17,17 +17,8 @@ struct MenuBarView: View {
                 .foregroundStyle(.red)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-
-                Button("녹음 중지") {
-                    Task { await appState.toggleRecording() }
-                }
-            } else {
-                Button("녹음 시작") {
-                    openMainWindow()
-                    Task { await appState.toggleRecording() }
-                }
-                .disabled(appState.coordinator.phase != .idle)
             }
+            RecordingButton(appState: appState, beforeStart: openMainWindow)
 
             Divider()
 

@@ -16,6 +16,7 @@ let package = Package(
             name: "NoteApp",
             dependencies: ["NoteCore"]
         ),
+        .testTarget(name: "NoteAppTests", dependencies: ["NoteApp", "NoteCore"]),
         .testTarget(
             name: "NoteCoreTests",
             dependencies: ["NoteCore"],

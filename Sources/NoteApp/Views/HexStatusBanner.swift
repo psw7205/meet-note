@@ -12,13 +12,13 @@ struct HexStatusBanner: View {
         case .checking, .ready:
             EmptyView()
         case .notInstalled:
-            bannerContainer(color: .orange) {
+            bannerContainer {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Hex가 설치되어 있지 않습니다")
+                    Text("녹음하려면 Hex를 설치하세요")
                         .font(.subheadline.weight(.semibold))
-                    Text("녹음·전사 코어로 anomalyco/hex가 필요합니다: brew install --cask anomalyco/tap/hex")
+                    Text("설치 명령을 복사해 터미널에서 실행하세요.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -32,13 +32,13 @@ struct HexStatusBanner: View {
                     .buttonStyle(.bordered)
             }
         case .daemonStopped:
-            bannerContainer(color: .yellow) {
+            bannerContainer {
                 Image(systemName: "waveform.slash")
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Hex 앱이 실행 중이지 않습니다")
                         .font(.subheadline.weight(.semibold))
-                    Text("녹음을 시작하려면 Hex를 실행하고 마이크·화면 녹화 권한을 허용해 주세요.")
+                    Text("Hex에서 마이크와 화면 녹화 권한을 허용하세요.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -52,13 +52,12 @@ struct HexStatusBanner: View {
     }
 
     @ViewBuilder
-    private func bannerContainer<Content: View>(color: Color, @ViewBuilder content: () -> Content) -> some View {
+    private func bannerContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 10) {
             content()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(color.opacity(0.12))
         .overlay(alignment: .bottom) {
             Divider()
         }

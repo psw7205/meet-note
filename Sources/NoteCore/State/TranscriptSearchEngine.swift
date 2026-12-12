@@ -14,12 +14,16 @@ public struct TranscriptMatch: Identifiable, Equatable, Sendable {
 
 public struct TranscriptSearchEngine: Sendable {
     public static func matches(in segments: [TranscriptSegment], query: String) -> [TranscriptMatch] {
+        matches(in: segments, query: query, text: \.text)
+    }
+
+    public static func matches<Row>(in rows: [Row], query: String, text: (Row) -> String) -> [TranscriptMatch] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return [] }
 
         var results: [TranscriptMatch] = []
-        for (index, segment) in segments.enumerated() {
-            let ranges = matches(in: segment.text, query: needle)
+        for (index, row) in rows.enumerated() {
+            let ranges = matches(in: text(row), query: needle)
             for (occurrence, range) in ranges.enumerated() {
                 results.append(
                     TranscriptMatch(

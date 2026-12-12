@@ -18,7 +18,7 @@ struct NoteApp: App {
     @State private var appState = AppState()
 
     var body: some Scene {
-        Window("Note", id: "main") {
+        Window("회의록", id: "main") {
             MainWindowView(appState: appState)
                 .frame(minWidth: 780, minHeight: 520)
                 .task {
@@ -27,17 +27,11 @@ struct NoteApp: App {
         }
         .defaultSize(width: 980, height: 660)
         .commands {
-            CommandGroup(after: .textEditing) {
-                Button("본문 내 검색") {
-                    appState.triggerInlineSearch()
-                }
-                .keyboardShortcut("f", modifiers: .command)
-            }
+            SidebarCommands()
+            FindInMeetingCommands()
             CommandMenu("녹음") {
-                Button(appState.coordinator.phase.isRecording ? "녹음 중지" : "녹음 시작") {
-                    Task { await appState.toggleRecording() }
-                }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                RecordingButton(appState: appState)
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
 

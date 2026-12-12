@@ -236,6 +236,31 @@ struct RecordingCoordinatorTests {
         #expect(coordinator.recoverableSession?.note?.fileURL == matching.fileURL)
     }
 
+    @Test func cancellingSummaryRestoresSavedNoteStatus() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MarkdownNoteStore()
+        let draft = try store.createRecordingNote(in: dir, date: Date(), title: "회의", hexID: "meeting")
+        let note = try store.updateTranscript(
+            of: draft, segments: [TranscriptSegment(offsetMs: 0, speaker: "You", text: "회의 시작")],
+            durationText: "1m", status: .transcribed
+        )
+        let coordinator = RecordingCoordinator(store: store, hexClient: FakeHexClient(), summarizer: SequencedFakeSummarizer())
+        coordinator.onNotesChanged = {
+            if coordinator.summarizingNoteIDs.contains(note.id) {
+                coordinator.cancelSummarization(for: note.id)
+            }
+        }
+        await coordinator.summarize(note: note, preset: .agy, prompt: "요약", settings: .default)
+        coordinator.onNotesChanged = nil
+
+        let saved = try #require(store.loadAll(in: dir).first)
+        #expect(saved.status == .transcribed)
+        #expect(saved.transcriptMarkdown == note.transcriptMarkdown)
+        #expect(coordinator.summarizingNoteIDs.isEmpty)
+    }
+
     @Test func restartingSummarizationDoesNotLetCancelledFirstTaskClearNewTaskState() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
