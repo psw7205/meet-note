@@ -2,9 +2,10 @@ import NoteCore
 import SwiftUI
 
 struct MainWindowView: View {
-    @Bindable var appState: AppState
+    let appState: AppState
 
     var body: some View {
+        @Bindable var library = appState.library
         NavigationSplitView {
             SidebarView(appState: appState)
                 .navigationSplitViewColumnWidth(min: 230, ideal: 275, max: 360)
@@ -20,7 +21,7 @@ struct MainWindowView: View {
                     }
                 }
         }
-        .searchable(text: $appState.sidebarQuery, placement: .sidebar, prompt: "모든 회의 검색")
+        .searchable(text: $library.query, placement: .sidebar, prompt: "모든 회의 검색")
     }
 
     @ViewBuilder
@@ -28,10 +29,10 @@ struct MainWindowView: View {
         if appState.isViewingLiveRecording {
             MeetingReader(content: .transcript(appState.coordinator.liveSegments), live: appState.coordinator)
                 .navigationTitle("실시간 전사")
-        } else if let note = appState.selectedNote {
+        } else if let note = appState.library.selectedNote {
             NoteDetailView(appState: appState, note: note)
                 .id(note.id)
-        } else if appState.notes.isEmpty {
+        } else if appState.library.notes.isEmpty {
             ContentUnavailableView(
                 "첫 회의를 기록하세요", systemImage: "waveform",
                 description: Text("녹음을 시작하면 여기에 실시간 전사가 표시됩니다.")
@@ -64,6 +65,7 @@ struct RecordingButton: View {
                 Label("전사 저장 중", systemImage: "clock")
             }
         }
+        .accessibilityIdentifier("recording.toggle")
         .labelStyle(.titleAndIcon)
         .disabled(!appState.canToggleRecording)
         .help(phase.isRecording ? "녹음 중지 (⇧⌘R)" : "녹음 시작 (⇧⌘R)")
@@ -104,7 +106,7 @@ private struct WindowNotices: View {
                         Text(note.title).lineLimit(1)
                     }
                     HStack {
-                        if recovered.hexSessionID != nil {
+                        if recovered.needsStop {
                             Button("녹음 이어보기") {
                                 Task {
                                     await appState.coordinator.resumeRecoveredSession(in: appState.settings.notesDirectoryURL)
@@ -112,7 +114,7 @@ private struct WindowNotices: View {
                                 }
                             }
                         }
-                        Button("종료 및 저장") {
+                        Button(recovered.needsStop ? "종료 및 저장" : "저장 재시도") {
                             Task {
                                 await appState.coordinator.finalizeRecoveredSession(
                                     in: appState.settings.notesDirectoryURL, settings: appState.settings
@@ -122,10 +124,11 @@ private struct WindowNotices: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(appState.coordinator.phase != .idle)
                 .padding()
             }
 
-            if let error = appState.bannerError ?? appState.coordinator.lastError {
+            if let error = appState.bannerError {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     Text(error).lineLimit(3).help(error).textSelection(.enabled)

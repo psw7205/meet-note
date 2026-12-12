@@ -1,7 +1,12 @@
 import Foundation
 
-public final class MarkdownNoteStore: Sendable {
+public actor MarkdownNoteStore {
     public init() {}
+
+    public func read(_ note: MeetingNote) throws -> MeetingNote {
+        let raw = try String(contentsOf: note.fileURL, encoding: .utf8)
+        return MarkdownCodec.parse(markdown: raw, fileURL: note.fileURL, fallbackDate: note.date)
+    }
 
     public func loadAll(in directory: URL) throws -> [MeetingNote] {
         let resolvedDir = directory.resolvingSymlinksInPath().standardizedFileURL
@@ -25,6 +30,7 @@ public final class MarkdownNoteStore: Sendable {
 
         var notes: [MeetingNote] = []
         for rawURL in items {
+            try Task.checkCancellation()
             let url = rawURL.resolvingSymlinksInPath().standardizedFileURL
             guard url.pathExtension.lowercased() == "md" else { continue }
             let values = try? url.resourceValues(forKeys: Set(keys))
@@ -109,7 +115,7 @@ public final class MarkdownNoteStore: Sendable {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
-        let currentRaw = (try? String(contentsOf: note.fileURL, encoding: .utf8)) ?? note.rawMarkdown
+        let currentRaw = try String(contentsOf: note.fileURL, encoding: .utf8)
         let updatedRaw = try SummarySectionUpdater.replaceTitle(in: currentRaw, newTitle: newTitle)
         try saveAtomic(updatedRaw, to: note.fileURL)
         return MarkdownCodec.parse(markdown: updatedRaw, fileURL: note.fileURL, fallbackDate: note.date)
@@ -124,7 +130,7 @@ public final class MarkdownNoteStore: Sendable {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
-        let currentRaw = (try? String(contentsOf: note.fileURL, encoding: .utf8)) ?? note.rawMarkdown
+        let currentRaw = try String(contentsOf: note.fileURL, encoding: .utf8)
         let updatedRaw = try SummarySectionUpdater.replaceSummary(
             in: currentRaw,
             newSummary: summary,
@@ -144,7 +150,7 @@ public final class MarkdownNoteStore: Sendable {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
-        let currentRaw = (try? String(contentsOf: note.fileURL, encoding: .utf8)) ?? note.rawMarkdown
+        let currentRaw = try String(contentsOf: note.fileURL, encoding: .utf8)
         let updatedRaw = try SummarySectionUpdater.replaceTranscript(
             in: currentRaw,
             segments: segments,
@@ -156,14 +162,16 @@ public final class MarkdownNoteStore: Sendable {
     }
 
     public func trash(_ note: MeetingNote) throws {
+        guard try read(note).origin == .managed else { throw NoteStoreError.readOnlyExternalNote }
         try FileManager.default.trashItem(at: note.fileURL, resultingItemURL: nil)
     }
 
-    public func search(_ notes: [MeetingNote], query: String) -> [MeetingNote] {
+    public nonisolated func search(_ notes: [MeetingNote], query: String) async -> [MeetingNote] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return notes }
         return notes.filter { note in
-            note.title.localizedCaseInsensitiveContains(needle)
+            guard !Task.isCancelled else { return false }
+            return note.title.localizedCaseInsensitiveContains(needle)
                 || note.summaryMarkdown.localizedCaseInsensitiveContains(needle)
                 || note.transcriptMarkdown.localizedCaseInsensitiveContains(needle)
                 || note.rawMarkdown.localizedCaseInsensitiveContains(needle)

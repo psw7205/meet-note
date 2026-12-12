@@ -8,7 +8,7 @@ struct FindInMeetingCommands: Commands {
     @FocusedValue(\.findInMeeting) private var find
 
     var body: some Commands {
-        CommandGroup(after: .textEditing) {
+        CommandGroup(before: .textEditing) {
             Button("본문에서 찾기") { find?.wrappedValue += 1 }
                 .keyboardShortcut("f")
                 .disabled(find == nil)
@@ -29,11 +29,15 @@ struct InlineSearchBar: View {
     var body: some View {
         HStack {
             TextField("본문에서 찾기", text: $query)
+                .accessibilityIdentifier("meeting.find")
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onSubmit { onStep(1) }
                 .onExitCommand(perform: onClose)
-                .onChange(of: focusRequest, initial: true) { _, _ in focused = true }
+                .task(id: focusRequest) {
+                    await Task.yield()
+                    focused = true
+                }
 
             if !query.isEmpty {
                 Text(matchCount == 0 ? "결과 없음" : "\(currentIndex + 1)/\(matchCount)")

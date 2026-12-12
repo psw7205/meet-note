@@ -13,7 +13,7 @@ struct FolderWatcherTests {
         let watcher = FolderWatcher(directory: dir, debounce: .milliseconds(50)) {
             counter.increment()
         }
-        try watcher.start()
+        try await watcher.start()
         defer { watcher.stop() }
 
         try "# First".write(to: dir.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
@@ -38,7 +38,7 @@ struct FolderWatcherTests {
         let watcher = FolderWatcher(directory: dir, debounce: .milliseconds(50)) {
             counter.increment()
         }
-        try watcher.start()
+        try await watcher.start()
         defer { watcher.stop() }
 
         try await Task.sleep(for: .milliseconds(100))

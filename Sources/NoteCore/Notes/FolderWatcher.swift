@@ -20,7 +20,7 @@ public final class FolderWatcher: @unchecked Sendable {
         stop()
     }
 
-    public func start() throws {
+    public func start() async throws {
         stop()
 
         let fm = FileManager.default
@@ -68,9 +68,7 @@ public final class FolderWatcher: @unchecked Sendable {
             throw NoteStoreError.directoryUnavailable("Failed to start FSEvents for: \(resolvedPath)")
         }
 
-        lock.lock()
-        stream = createdStream
-        lock.unlock()
+        lock.withLock { stream = createdStream }
     }
 
     public func stop() {

@@ -18,11 +18,12 @@ struct NoteDetailView: View {
     }
 
     private var isSummarizing: Bool {
-        appState.coordinator.summarizingNoteIDs.contains(note.id)
+        appState.summaries.summarizingNoteIDs.contains(note.id)
     }
 
     private var canSummarize: Bool {
-        !isSummarizing && !note.transcriptMarkdown.isEmpty && appState.coordinator.phase.activeNoteID != note.id
+        !isSummarizing && !note.transcriptMarkdown.isEmpty && note.status != .recording
+            && appState.coordinator.phase.activeNoteID != note.id
     }
 
     var body: some View {
@@ -36,7 +37,7 @@ struct NoteDetailView: View {
             } else {
                 summaryStatus
                 if section == .summary && note.summaryMarkdown.isEmpty {
-                    if !isSummarizing && appState.coordinator.summaryErrors[note.id] == nil {
+                    if !isSummarizing && appState.summaries.summaryErrors[note.id] == nil {
                         ContentUnavailableView {
                             Label("요약이 없습니다", systemImage: "text.alignleft")
                         } actions: {
@@ -78,7 +79,7 @@ struct NoteDetailView: View {
                         }
                         Divider()
                     }
-                    NoteFileActions(appState: appState, note: note)
+                    NoteFileActions(note: note)
                 }
                 .menuIndicator(.hidden)
                 .help("더보기")
@@ -119,12 +120,12 @@ struct NoteDetailView: View {
                 Text("요약 생성 중…")
                 Spacer()
                 Button("취소") {
-                    appState.coordinator.cancelSummarization(for: note.id)
+                    appState.summaries.cancelSummarization(for: note.id)
                 }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 12)
-        } else if let error = appState.coordinator.summaryErrors[note.id] {
+        } else if let error = appState.summaries.summaryErrors[note.id] {
             HStack(alignment: .top) {
                 DisclosureGroup("요약 실패", isExpanded: $showErrorDetails) {
                     ScrollView {
@@ -165,7 +166,7 @@ private struct NoteHeading: View {
                         }
                         .onChange(of: editing) { _, focused in
                             if focused {
-                                appState.coordinator.markEditingTitle(note.id)
+                                appState.library.editingTitleNoteID = note.id
                             } else {
                                 finishEditing()
                             }
@@ -193,12 +194,8 @@ private struct NoteHeading: View {
     }
 
     private func finishEditing() {
-        guard appState.coordinator.editingTitleNoteID == note.id else { return }
-        guard let current = appState.notes.first(where: { $0.id == note.id }), current.origin == .managed else {
-            appState.coordinator.markEditingTitle(nil)
-            return
-        }
-        appState.updateTitle(of: current, to: draft)
-        draft = appState.notes.first(where: { $0.id == note.id })?.title ?? current.title
+        appState.library.finishEditing(note, title: draft)
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = trimmed.isEmpty ? note.title : trimmed
     }
 }

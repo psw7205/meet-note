@@ -1,0 +1,176 @@
+import Foundation
+import NoteCore
+import Observation
+
+enum HexAvailability {
+    case checking, ready, daemonStopped, notInstalled
+}
+
+@MainActor
+@Observable
+final class AppState {
+    private(set) var settings: AppSettings = .default
+    private(set) var ready = false
+    private(set) var hexAvailability: HexAvailability = .checking
+    private(set) var coordinator: RecordingCoordinator
+    let library: NoteLibrary
+    var summaries: SummaryCoordinator { coordinator.summaries }
+    var bannerError: String? { library.errorMessage ?? coordinator.lastError }
+
+    private let settingsStore: SettingsStore
+    private var hexClient: CLIHexClient
+    private let summarizer = CLISummarizer()
+    private var availablePresets = Set<SummarizerPresetID>()
+    private var started = false
+
+    init(settingsStore: SettingsStore = SettingsStore()) {
+        self.settingsStore = settingsStore
+        let store = MarkdownNoteStore()
+        library = NoteLibrary(store: store)
+        let client = CLIHexClient()
+        hexClient = client
+        coordinator = RecordingCoordinator(store: store, hexClient: client, summarizer: summarizer)
+        connectLibrary()
+    }
+
+    var isViewingLiveRecording: Bool {
+        coordinator.phase.isRecording && library.selectedNoteID == coordinator.phase.activeNoteID
+    }
+
+    var canToggleRecording: Bool {
+        ready && (coordinator.phase.isRecording || (coordinator.phase == .idle && coordinator.recoverableSession == nil))
+    }
+
+    func bootstrap() async {
+        guard !started else { return }
+        started = true
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let directory = environment["NOTE_TEST_DIRECTORY"] {
+            settings.notesDirectoryPath = directory
+            await library.open(settings.notesDirectoryURL)
+            return
+        }
+        if environment["XCTestConfigurationFilePath"] != nil { return }
+        #endif
+        settings = await settingsStore.load()
+        if settings.hexBinaryPathOverride != nil { configureHex() }
+        await library.open(settings.notesDirectoryURL)
+        let status = await refreshHexStatus()
+        coordinator.checkRecoverableSession(notes: library.notes, hexStatus: status)
+        availablePresets = await Self.installedPresets(using: summarizer)
+        ready = true
+    }
+
+    @concurrent private static func installedPresets(using summarizer: CLISummarizer) async -> Set<SummarizerPresetID> {
+        Set(SummarizerPresetID.allCases.filter { summarizer.isAvailable(preset: $0) })
+    }
+
+    private func connectLibrary() {
+        coordinator.onNotesChanged = { [weak library] in
+            Task { await library?.reload() }
+        }
+    }
+
+    private func configureHex() {
+        hexClient = CLIHexClient(binaryPathOverride: settings.hexBinaryPathOverride)
+        coordinator = RecordingCoordinator(store: library.store, hexClient: hexClient, summarizer: summarizer)
+        connectLibrary()
+    }
+
+    @discardableResult
+    func refreshHexStatus() async -> HexStatus? {
+        let client = hexClient
+        do {
+            let status = try await client.status()
+            guard client === hexClient else { return nil }
+            hexAvailability = status.daemonRunning ? .ready : .daemonStopped
+            return status
+        } catch {
+            guard client === hexClient else { return nil }
+            hexAvailability = (error as? HexError) == .notInstalled ? .notInstalled : .daemonStopped
+            return nil
+        }
+    }
+
+    func toggleRecording() async {
+        guard canToggleRecording else { return }
+        if coordinator.phase.isRecording {
+            library.selectedNoteID = coordinator.phase.activeNoteID
+            await coordinator.stopRecording(settings: settings)
+        } else {
+            await coordinator.startRecording(in: settings.notesDirectoryURL)
+            if coordinator.phase.isRecording {
+                hexAvailability = .ready
+                returnToLiveRecording()
+            } else {
+                await refreshHexStatus()
+            }
+        }
+    }
+
+    func returnToLiveRecording() {
+        guard coordinator.phase.isRecording else { return }
+        library.query = ""
+        library.selectedNoteID = coordinator.phase.activeNoteID
+    }
+
+    func dismissError() {
+        if library.errorMessage != nil {
+            library.errorMessage = nil
+        } else {
+            coordinator.dismissError()
+        }
+    }
+
+    func summarize(note: MeetingNote, preset: SummarizerPresetID? = nil, prompt: String? = nil) async {
+        await summaries.summarize(
+            note: note, preset: preset ?? settings.selectedPreset,
+            prompt: prompt ?? settings.activePromptPreset.body, settings: settings
+        )
+    }
+
+    func canTrash(_ note: MeetingNote) -> Bool {
+        note.origin == .managed && coordinator.phase.activeNoteID != note.id
+            && !summaries.summarizingNoteIDs.contains(note.id)
+            && coordinator.recoverableSession?.note?.id != note.id
+    }
+
+    func saveSettings(_ updated: AppSettings) async {
+        let directoryChanged = updated.notesDirectoryPath != settings.notesDirectoryPath
+        let hexChanged = updated.hexBinaryPathOverride != settings.hexBinaryPathOverride
+        settings = updated
+        if hexChanged { configureHex() }
+        do {
+            try await settingsStore.save(updated)
+        } catch {
+            library.errorMessage = "설정 저장 실패: \(error.localizedDescription)"
+        }
+        if directoryChanged && settings.notesDirectoryPath == updated.notesDirectoryPath {
+            await library.open(updated.notesDirectoryURL)
+        }
+        if directoryChanged || hexChanged {
+            let status = await refreshHexStatus()
+            coordinator.checkRecoverableSession(notes: library.notes, hexStatus: status)
+        }
+    }
+
+    func openHexApp() {
+        do {
+            try hexClient.openHexApp()
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                await refreshHexStatus()
+            }
+        } catch {
+            library.errorMessage = "Hex 앱을 실행하지 못했습니다: \(error.localizedDescription)"
+        }
+    }
+
+    func isSummarizerAvailable(_ preset: SummarizerPresetID) -> Bool {
+        if preset == .custom {
+            return summarizer.isAvailable(preset: preset, customTemplate: settings.customCommandTemplate)
+        }
+        return availablePresets.contains(preset)
+    }
+}

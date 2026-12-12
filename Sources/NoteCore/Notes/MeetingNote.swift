@@ -76,3 +76,35 @@ public enum NoteStoreError: Error, Equatable, Sendable {
     case invalidMarkdownStructure
     case directoryUnavailable(String)
 }
+
+extension MeetingNote {
+    public static func mergeReloadedNotes(
+        _ fresh: [MeetingNote],
+        into existing: [MeetingNote],
+        preservingTitleOf editingNoteID: URL?
+    ) -> [MeetingNote] {
+        guard let editingNoteID,
+              let editingExisting = existing.first(where: { $0.id == editingNoteID })
+        else {
+            return fresh
+        }
+
+        return fresh.map { note in
+            guard note.id == editingNoteID else { return note }
+            return MeetingNote(
+                fileURL: note.fileURL,
+                date: note.date,
+                durationText: note.durationText,
+                hexID: note.hexID,
+                summarizer: note.summarizer,
+                status: note.status,
+                origin: note.origin,
+                title: editingExisting.title,
+                summaryMarkdown: note.summaryMarkdown,
+                transcriptMarkdown: note.transcriptMarkdown,
+                segments: note.segments,
+                rawMarkdown: note.rawMarkdown
+            )
+        }
+    }
+}

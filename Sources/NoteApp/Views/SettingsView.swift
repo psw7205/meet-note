@@ -17,13 +17,17 @@ struct SettingsView: View {
 
             Tab("프롬프트", systemImage: "text.quote") { promptsTab.padding() }
         }
-        .onAppear {
+        .disabled(!appState.ready)
+        .onChange(of: appState.ready, initial: true) { _, ready in
+            guard ready else { return }
             draft = appState.settings
             notesDirectoryInput = appState.settings.notesDirectoryPath
             hexBinaryPathInput = appState.settings.hexBinaryPathOverride ?? ""
         }
         .onChange(of: draft) { _, updated in
-            if updated != appState.settings { appState.saveSettings(updated) }
+            if appState.ready && updated != appState.settings {
+                Task { await appState.saveSettings(updated) }
+            }
         }
     }
 
@@ -47,7 +51,7 @@ struct SettingsView: View {
                         pickNotesDirectory()
                     }
                 }
-                .disabled(!canChangePaths)
+                .disabled(appState.coordinator.phase != .idle || appState.coordinator.recoverableSession?.note != nil)
                 Text("선택한 폴더의 Markdown 파일만 표시합니다. 하위 폴더는 제외됩니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -70,7 +74,7 @@ struct SettingsView: View {
                     }
                     .disabled(normalizedHexOverride == draft.hexBinaryPathOverride)
                 }
-                .disabled(!canChangePaths || !appState.coordinator.summarizingNoteIDs.isEmpty)
+                .disabled(!canChangePaths || !appState.summaries.summarizingNoteIDs.isEmpty)
                 HStack {
                     Button("Hex 열기") {
                         appState.openHexApp()

@@ -2,21 +2,15 @@
 import PackageDescription
 
 let package = Package(
-    name: "Note",
+    name: "NoteCore",
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "NoteCore", targets: ["NoteCore"]),
-        .executable(name: "NoteApp", targets: ["NoteApp"]),
     ],
     targets: [
         .target(
             name: "NoteCore"
         ),
-        .executableTarget(
-            name: "NoteApp",
-            dependencies: ["NoteCore"]
-        ),
-        .testTarget(name: "NoteAppTests", dependencies: ["NoteApp", "NoteCore"]),
         .testTarget(
             name: "NoteCoreTests",
             dependencies: ["NoteCore"],

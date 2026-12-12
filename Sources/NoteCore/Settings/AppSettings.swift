@@ -104,7 +104,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
-public final class SettingsStore: Sendable {
+public actor SettingsStore {
     public let configURL: URL
 
     public init(configURL: URL = SettingsStore.defaultConfigURL) {

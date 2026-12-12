@@ -1,0 +1,369 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00000000000000000000006B = {
+			isa = PBXBuildFile;
+			productRef = 00000000000000000000006A;
+		};
+		0000000000000000000000CF = {
+			isa = PBXBuildFile;
+			productRef = 0000000000000000000000CE;
+		};
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0000000000000000000000D0 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000001; proxyType = 1; remoteGlobalIDString = 000000000000000000000064; remoteInfo = Note;
+		};
+		000000000000000000000134 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000001; proxyType = 1; remoteGlobalIDString = 000000000000000000000064; remoteInfo = Note;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		000000000000000000000066 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application; includeInIndex = 0; path = Note.app; sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		0000000000000000000000CA = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NoteAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		00000000000000000000012E = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NoteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR;
+		};
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		000000000000000000000065 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sources/NoteApp; sourceTree = "<group>";
+		};
+		0000000000000000000000C9 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tests/NoteAppTests; sourceTree = "<group>";
+		};
+		00000000000000000000012D = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tests/NoteUITests; sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		000000000000000000000068 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (00000000000000000000006B, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0000000000000000000000CC = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (0000000000000000000000CF, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000130 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		000000000000000000000002 = {
+			isa = PBXGroup;
+			children = (000000000000000000000065, 0000000000000000000000C9, 00000000000000000000012D, 000000000000000000000003, );
+			sourceTree = "<group>";
+		};
+		000000000000000000000003 = {
+			isa = PBXGroup;
+			children = (000000000000000000000066, 0000000000000000000000CA, 00000000000000000000012E, );
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		000000000000000000000064 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 00000000000000000000006E;
+			buildPhases = (000000000000000000000067, 000000000000000000000068, 000000000000000000000069, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (000000000000000000000065, );
+			name = Note;
+			packageProductDependencies = (00000000000000000000006A, );
+			productName = Note;
+			productReference = 000000000000000000000066;
+			productType = "com.apple.product-type.application";
+		};
+		0000000000000000000000C8 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0000000000000000000000D2;
+			buildPhases = (0000000000000000000000CB, 0000000000000000000000CC, 0000000000000000000000CD, );
+			buildRules = ();
+			dependencies = (0000000000000000000000D1, );
+			fileSystemSynchronizedGroups = (0000000000000000000000C9, );
+			name = NoteAppTests;
+			packageProductDependencies = (0000000000000000000000CE, );
+			productName = NoteAppTests;
+			productReference = 0000000000000000000000CA;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		00000000000000000000012C = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000136;
+			buildPhases = (00000000000000000000012F, 000000000000000000000130, 000000000000000000000131, );
+			buildRules = ();
+			dependencies = (000000000000000000000135, );
+			fileSystemSynchronizedGroups = (00000000000000000000012D, );
+			name = NoteUITests;
+			packageProductDependencies = ();
+			productName = NoteUITests;
+			productReference = 00000000000000000000012E;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		000000000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2720;
+				TargetAttributes = {
+					000000000000000000000064 = {CreatedOnToolsVersion = 27.2;};
+					0000000000000000000000C8 = {CreatedOnToolsVersion = 27.2; TestTargetID = 000000000000000000000064;};
+					00000000000000000000012C = {CreatedOnToolsVersion = 27.2; TestTargetID = 000000000000000000000064;};
+				};
+			};
+			buildConfigurationList = 00000000000000000000000A;
+			developmentRegion = ko;
+			knownRegions = (ko, en, Base);
+			mainGroup = 000000000000000000000002;
+			packageReferences = (000000000000000000000004, );
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 000000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (000000000000000000000064, 0000000000000000000000C8, 00000000000000000000012C, );
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		000000000000000000000069 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0000000000000000000000CD = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000131 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		000000000000000000000067 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0000000000000000000000CB = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000012F = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0000000000000000000000D1 = {
+			isa = PBXTargetDependency;
+			target = 000000000000000000000064; targetProxy = 0000000000000000000000D0;
+		};
+		000000000000000000000135 = {
+			isa = PBXTargetDependency;
+			target = 000000000000000000000064; targetProxy = 000000000000000000000134;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		00000000000000000000000B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = macosx;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SWIFT_VERSION = 6.0;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ENABLE_TESTABILITY = YES;
+			};
+			name = Debug;
+		};
+		00000000000000000000000C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = macosx;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SWIFT_VERSION = 6.0;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		00000000000000000000006F = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.note.meetingnotes.debug;
+				PRODUCT_MODULE_NAME = NoteApp;
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				INFOPLIST_KEY_CFBundleDisplayName = Note;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+			};
+			name = Debug;
+		};
+		000000000000000000000070 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.note.meetingnotes;
+				PRODUCT_MODULE_NAME = NoteApp;
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				INFOPLIST_KEY_CFBundleDisplayName = Note;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+			};
+			name = Release;
+		};
+		0000000000000000000000D3 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.note.meetingnotes.NoteAppTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Note.app/Contents/MacOS/Note";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+			};
+			name = Debug;
+		};
+		0000000000000000000000D4 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.note.meetingnotes.NoteAppTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Note.app/Contents/MacOS/Note";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+			};
+			name = Release;
+		};
+		000000000000000000000137 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.note.meetingnotes.NoteUITests;
+				TEST_TARGET_NAME = Note;
+			};
+			name = Debug;
+		};
+		000000000000000000000138 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.note.meetingnotes.NoteUITests;
+				TEST_TARGET_NAME = Note;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		00000000000000000000000A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000000B, 00000000000000000000000C, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00000000000000000000006E = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000006F, 000000000000000000000070, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0000000000000000000000D2 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (0000000000000000000000D3, 0000000000000000000000D4, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		000000000000000000000136 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (000000000000000000000137, 000000000000000000000138, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		000000000000000000000004 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ".";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		00000000000000000000006A = {
+			isa = XCSwiftPackageProductDependency;
+			package = 000000000000000000000004; productName = NoteCore;
+		};
+		0000000000000000000000CE = {
+			isa = XCSwiftPackageProductDependency;
+			package = 000000000000000000000004; productName = NoteCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 000000000000000000000001;
+}

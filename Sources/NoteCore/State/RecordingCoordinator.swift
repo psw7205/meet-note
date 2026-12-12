@@ -25,11 +25,13 @@ public enum RecordingPhase: Equatable, Sendable {
 
 public struct RecoverableSession: Equatable, Sendable {
     public let note: MeetingNote?
-    public let hexSessionID: String?
+    public let sessionID: String?
+    public let needsStop: Bool
 
-    public init(note: MeetingNote?, hexSessionID: String?) {
+    init(note: MeetingNote?, sessionID: String?, needsStop: Bool) {
         self.note = note
-        self.hexSessionID = hexSessionID
+        self.sessionID = sessionID
+        self.needsStop = needsStop
     }
 }
 
@@ -43,15 +45,14 @@ public final class RecordingCoordinator {
     public private(set) var isAutoScrollPaused: Bool = false
     public private(set) var recoverableSession: RecoverableSession?
     public private(set) var lastError: String?
-    public private(set) var summarizingNoteIDs: Set<URL> = []
-    public private(set) var summaryErrors: [URL: String] = [:]
-    public private(set) var editingTitleNoteID: URL?
 
-    public var onNotesChanged: (() -> Void)?
+    public var onNotesChanged: (() -> Void)? {
+        didSet { summaries.onNotesChanged = onNotesChanged }
+    }
 
     private let store: MarkdownNoteStore
     private let hexClient: HexClient
-    private let summarizer: Summarizer
+    public let summaries: SummaryCoordinator
     private let flushDebounce: Duration
 
     private var activeNote: MeetingNote?
@@ -60,7 +61,6 @@ public final class RecordingCoordinator {
     private var timerTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
     private var hasPendingFlush = false
-    private var summaryTasks: [URL: (id: UUID, task: Task<Void, Never>)] = [:]
 
     public init(
         store: MarkdownNoteStore = MarkdownNoteStore(),
@@ -70,7 +70,7 @@ public final class RecordingCoordinator {
     ) {
         self.store = store
         self.hexClient = hexClient
-        self.summarizer = summarizer
+        self.summaries = SummaryCoordinator(store: store, summarizer: summarizer)
         self.flushDebounce = flushDebounce
     }
 
@@ -79,85 +79,104 @@ public final class RecordingCoordinator {
     }
 
     public func startRecording(in directory: URL) async {
-        guard phase == .idle else { return }
+        guard phase == .idle, recoverableSession == nil else { return }
         lastError = nil
         phase = .starting
         liveSegments = []
-        elapsedSeconds = 0
-        unreadNewSegmentCount = 0
-        isAutoScrollPaused = false
-
+        let session: MeetingSession
         do {
-            let session = try await hexClient.startMeeting()
-            let now = session.startedAt
-            let note = try store.createRecordingNote(
-                in: directory,
-                date: now,
-                title: MarkdownNoteStore.defaultTitle(for: now),
-                hexID: session.id
-            )
-            beginActiveSession(note: note, session: session, initialSegments: [])
-            onNotesChanged?()
+            session = try await hexClient.startMeeting()
         } catch {
             phase = .idle
             lastError = describeHexError(error)
+            return
+        }
+
+        do {
+            let note = try await createNote(for: session, in: directory)
+            beginActiveSession(note: note, session: session, initialSegments: [])
+            onNotesChanged?()
+        } catch {
+            lastError = "녹음 노트 생성 실패: \(error.localizedDescription)"
+            do {
+                try await hexClient.stopMeeting(id: session.id)
+            } catch {
+                lastError = "노트를 만들지 못했고 녹음 중지도 확인할 수 없습니다. \(describeHexError(error))"
+                recoverableSession = RecoverableSession(note: nil, sessionID: session.id, needsStop: true)
+            }
+            phase = .idle
         }
     }
 
+    private func createNote(for session: MeetingSession, in directory: URL) async throws -> MeetingNote {
+        try await store.createRecordingNote(
+            in: directory, date: session.startedAt,
+            title: MarkdownNoteStore.defaultTitle(for: session.startedAt), hexID: session.id
+        )
+    }
+
     public func stopRecording(settings: AppSettings) async {
-        guard case .recording(let noteID, let sessionID) = phase else { return }
+        guard case .recording(let noteID, let sessionID) = phase, let note = activeNote else { return }
+        let duration = Self.formatDuration(seconds: elapsedSeconds)
         phase = .stopping(noteID: noteID)
-        stopBackgroundRecordingTasks()
-
-        let durationText = Self.formatDuration(seconds: elapsedSeconds)
-
+        lastError = nil
         do {
             try await hexClient.stopMeeting(id: sessionID)
         } catch {
-            lastError = describeHexError(error)
+            phase = .recording(noteID: noteID, sessionID: sessionID)
+            lastError = "녹음 중지를 확인하지 못했습니다. \(describeHexError(error))"
+            return
         }
 
         phase = .finalizing(noteID: noteID)
-
-        let finalSegments: [TranscriptSegment]
-        if let fetched = try? await hexClient.fetchTranscript(id: sessionID, fromMs: nil), !fetched.isEmpty {
-            finalSegments = fetched
-        } else {
-            finalSegments = liveSegments
-        }
-
-        var finalizedNote: MeetingNote?
-        if let currentNote = activeNote {
-            do {
-                let updated = try store.updateTranscript(
-                    of: currentNote,
-                    segments: finalSegments,
-                    durationText: durationText,
-                    status: .transcribed
-                )
-                activeNote = updated
-                finalizedNote = updated
-                liveSegments = finalSegments
-            } catch {
-                lastError = "전사 파일 저장 실패: \(error.localizedDescription)"
-            }
-        }
-
-        phase = .idle
+        await stopBackgroundRecordingTasks()
         activeNote = nil
         recordingStartedAt = nil
         elapsedSeconds = 0
-        unreadNewSegmentCount = 0
-        isAutoScrollPaused = false
-        onNotesChanged?()
+        resumeAutoScroll()
+        await finalize(note, sessionID: sessionID, duration: duration, settings: settings)
+    }
 
-        if settings.autoSummarizeAfterRecording, let note = finalizedNote, !note.segments.isEmpty {
-            await summarize(
-                note: note,
-                preset: settings.selectedPreset,
-                prompt: settings.activePromptPreset.body,
-                settings: settings
+    private func finalize(_ note: MeetingNote, sessionID: String?, duration: String?, settings: AppSettings) async {
+        var segments = liveSegments.isEmpty ? note.segments : liveSegments
+        if let sessionID {
+            do {
+                let remote = try await hexClient.fetchTranscript(id: sessionID, fromMs: nil)
+                if !remote.isEmpty { segments = remote }
+            } catch {
+                lastError = "최종 전사 조회 실패: \(describeHexError(error))"
+                var pending = note
+                if !liveSegments.isEmpty {
+                    do {
+                        pending = try await store.updateTranscript(
+                            of: note, segments: liveSegments, durationText: duration, status: .recording
+                        )
+                    } catch {
+                        lastError = "최종 전사 조회와 임시 저장 실패: \(error.localizedDescription)"
+                    }
+                }
+                recoverableSession = RecoverableSession(note: pending, sessionID: sessionID, needsStop: false)
+                phase = .idle
+                return
+            }
+        }
+        liveSegments = segments
+        let seconds = (segments.last?.offsetMs ?? 0) / 1000
+        let estimated = seconds > 0 ? seconds : max(0, Int(Date().timeIntervalSince(note.date)))
+        do {
+            let saved = try await store.updateTranscript(
+                of: note, segments: segments, durationText: duration ?? Self.formatDuration(seconds: estimated),
+                status: .transcribed
             )
+            recoverableSession = nil
+            liveSegments = []
+            phase = .idle
+            onNotesChanged?()
+            await summaries.summarizeIfEnabled(saved, settings: settings)
+        } catch {
+            lastError = "전사 파일 저장 실패: \(error.localizedDescription)"
+            recoverableSession = RecoverableSession(note: note, sessionID: sessionID, needsStop: false)
+            phase = .idle
         }
     }
 
@@ -170,95 +189,9 @@ public final class RecordingCoordinator {
         unreadNewSegmentCount = 0
     }
 
-    public func summarize(
-        note: MeetingNote,
-        preset: SummarizerPresetID,
-        prompt: String,
-        settings: AppSettings
-    ) async {
-        guard note.origin == .managed else { return }
-        cancelSummarization(for: note.id)
-
-        let runID = UUID()
-        summaryErrors.removeValue(forKey: note.id)
-        summarizingNoteIDs.insert(note.id)
-
-        let latestRaw = (try? String(contentsOf: note.fileURL, encoding: .utf8)) ?? note.rawMarkdown
-        let currentNote = MarkdownCodec.parse(markdown: latestRaw, fileURL: note.fileURL, fallbackDate: note.date)
-        let transcriptInput = currentNote.transcriptMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            let isCurrentRun: () -> Bool = { self.summaryTasks[note.id]?.id == runID }
-            do {
-                if isCurrentRun() {
-                    _ = try? self.store.updateSummary(
-                        of: currentNote,
-                        summary: currentNote.summaryMarkdown,
-                        summarizer: preset.rawValue,
-                        status: .summarizing
-                    )
-                    self.onNotesChanged?()
-                }
-
-                let output = try await self.summarizer.summarize(
-                    SummaryRequest(
-                        transcriptText: transcriptInput,
-                        preset: preset,
-                        prompt: prompt,
-                        customTemplate: preset == .custom ? settings.customCommandTemplate : nil,
-                        timeoutSeconds: settings.summaryTimeoutSeconds
-                    )
-                )
-                try Task.checkCancellation()
-                guard isCurrentRun() else { return }
-
-                _ = try self.store.updateSummary(
-                    of: currentNote,
-                    summary: output,
-                    summarizer: preset.rawValue,
-                    status: .done
-                )
-                self.summaryErrors.removeValue(forKey: note.id)
-            } catch let error where error is CancellationError || (error as? SummaryError) == .cancelled {
-                guard isCurrentRun() else { return }
-                _ = try? self.store.updateSummary(
-                    of: currentNote,
-                    summary: currentNote.summaryMarkdown,
-                    summarizer: currentNote.summarizer ?? preset.rawValue,
-                    status: currentNote.summaryMarkdown.isEmpty ? .transcribed : .done
-                )
-            } catch {
-                guard isCurrentRun() else { return }
-                self.summaryErrors[note.id] = self.describeSummaryError(error)
-                _ = try? self.store.updateSummary(
-                    of: currentNote,
-                    summary: currentNote.summaryMarkdown,
-                    summarizer: preset.rawValue,
-                    status: .failed
-                )
-            }
-
-            if isCurrentRun() {
-                self.summarizingNoteIDs.remove(note.id)
-                self.summaryTasks.removeValue(forKey: note.id)
-                self.onNotesChanged?()
-            }
-        }
-
-        summaryTasks[note.id] = (runID, task)
-        await task.value
-    }
-
-    public func cancelSummarization(for noteID: URL) {
-        summaryTasks[noteID]?.task.cancel()
-    }
-
-    public func checkRecoverableSession(in directory: URL) async {
-        guard phase == .idle else { return }
-        let notes = (try? store.loadAll(in: directory)) ?? []
+    public func checkRecoverableSession(notes: [MeetingNote], hexStatus: HexStatus?) {
+        guard phase == .idle, recoverableSession == nil else { return }
         let recordingNotes = notes.filter { $0.origin == .managed && $0.status == .recording }
-        let hexStatus = try? await hexClient.status()
         let activeHexID: String? = (hexStatus?.meetingState == .recording) ? hexStatus?.meetingID : nil
 
         let matchedNote: MeetingNote?
@@ -269,142 +202,59 @@ public final class RecordingCoordinator {
         }
 
         if matchedNote != nil || activeHexID != nil {
-            recoverableSession = RecoverableSession(note: matchedNote, hexSessionID: activeHexID)
-        } else {
-            recoverableSession = nil
+            recoverableSession = RecoverableSession(
+                note: matchedNote, sessionID: activeHexID ?? matchedNote?.hexID, needsStop: activeHexID != nil
+            )
+        }
+    }
+
+    private func recoveryNote(_ recovery: RecoverableSession, in directory: URL) async -> MeetingNote? {
+        if let existing = recovery.note { return existing }
+        guard let sessionID = recovery.sessionID else { return nil }
+        do {
+            return try await createNote(for: MeetingSession(id: sessionID, startedAt: .now), in: directory)
+        } catch {
+            lastError = "복구 노트 생성 실패: \(error.localizedDescription)"
+            return nil
         }
     }
 
     public func resumeRecoveredSession(in directory: URL) async {
-        guard let recovered = recoverableSession else { return }
-        recoverableSession = nil
-
-        let sessionID = recovered.hexSessionID ?? recovered.note?.hexID ?? "latest"
-        let note: MeetingNote
-        if let existing = recovered.note {
-            note = existing
-        } else {
-            let now = Date()
-            guard let created = try? store.createRecordingNote(
-                in: directory,
-                date: now,
-                title: MarkdownNoteStore.defaultTitle(for: now),
-                hexID: sessionID
-            ) else {
-                lastError = "복구 노트 생성에 실패했습니다."
-                return
-            }
-            note = created
+        guard phase == .idle, let recovery = recoverableSession, recovery.needsStop, let id = recovery.sessionID else { return }
+        phase = .starting
+        guard let note = await recoveryNote(recovery, in: directory) else {
+            phase = .idle
+            return
         }
-
-        let session = MeetingSession(id: sessionID, startedAt: note.date)
-        beginActiveSession(note: note, session: session, initialSegments: note.segments)
+        recoverableSession = nil
+        lastError = nil
+        beginActiveSession(
+            note: note, session: MeetingSession(id: id, startedAt: note.date),
+            initialSegments: note.segments
+        )
         onNotesChanged?()
     }
 
     public func finalizeRecoveredSession(in directory: URL, settings: AppSettings) async {
-        guard phase == .idle, let recovered = recoverableSession else { return }
-        recoverableSession = nil
-
-        let sessionID = recovered.hexSessionID ?? recovered.note?.hexID
-
-        let targetNote: MeetingNote
-        if let existing = recovered.note {
-            targetNote = existing
-        } else if let sessionID {
-            let now = Date()
-            guard let created = try? store.createRecordingNote(
-                in: directory,
-                date: now,
-                title: MarkdownNoteStore.defaultTitle(for: now),
-                hexID: sessionID
-            ) else {
-                lastError = "복구 노트 생성에 실패했습니다."
+        guard phase == .idle, let recovery = recoverableSession else { return }
+        phase = .starting
+        lastError = nil
+        if recovery.needsStop, let id = recovery.sessionID {
+            do {
+                try await hexClient.stopMeeting(id: id)
+                recoverableSession = RecoverableSession(note: recovery.note, sessionID: id, needsStop: false)
+            } catch {
+                lastError = describeHexError(error)
+                phase = .idle
                 return
             }
-            targetNote = created
-        } else {
-            onNotesChanged?()
+        }
+        guard let note = await recoveryNote(recovery, in: directory) else {
+            phase = .idle
             return
         }
-
-        phase = .finalizing(noteID: targetNote.id)
-        defer { phase = .idle }
-
-        if let hexID = recovered.hexSessionID {
-            try? await hexClient.stopMeeting(id: hexID)
-        }
-
-        let fetched: [TranscriptSegment]
-        if let sessionID,
-           let remote = try? await hexClient.fetchTranscript(id: sessionID, fromMs: nil),
-           !remote.isEmpty
-        {
-            fetched = remote
-        } else {
-            fetched = targetNote.segments
-        }
-
-        let durationText: String
-        if let existingDuration = targetNote.durationText, !existingDuration.isEmpty {
-            durationText = existingDuration
-        } else if let lastOffsetMs = fetched.last?.offsetMs, lastOffsetMs > 0 {
-            durationText = Self.formatDuration(seconds: lastOffsetMs / 1000)
-        } else {
-            let durationSeconds = max(0, Int(Date().timeIntervalSince(targetNote.date)))
-            durationText = Self.formatDuration(seconds: durationSeconds)
-        }
-
-        if let updated = try? store.updateTranscript(
-            of: targetNote,
-            segments: fetched,
-            durationText: durationText,
-            status: .transcribed
-        ) {
-            onNotesChanged?()
-            if settings.autoSummarizeAfterRecording && !updated.segments.isEmpty {
-                await summarize(
-                    note: updated,
-                    preset: settings.selectedPreset,
-                    prompt: settings.activePromptPreset.body,
-                    settings: settings
-                )
-            }
-        }
-    }
-
-    public func markEditingTitle(_ noteID: URL?) {
-        editingTitleNoteID = noteID
-    }
-
-    public static func mergeReloadedNotes(
-        _ fresh: [MeetingNote],
-        into existing: [MeetingNote],
-        preservingTitleOf editingNoteID: URL?
-    ) -> [MeetingNote] {
-        guard let editingNoteID,
-              let editingExisting = existing.first(where: { $0.id == editingNoteID })
-        else {
-            return fresh
-        }
-
-        return fresh.map { note in
-            guard note.id == editingNoteID else { return note }
-            return MeetingNote(
-                fileURL: note.fileURL,
-                date: note.date,
-                durationText: note.durationText,
-                hexID: note.hexID,
-                summarizer: note.summarizer,
-                status: note.status,
-                origin: note.origin,
-                title: editingExisting.title,
-                summaryMarkdown: note.summaryMarkdown,
-                transcriptMarkdown: note.transcriptMarkdown,
-                segments: note.segments,
-                rawMarkdown: note.rawMarkdown
-            )
-        }
+        phase = .finalizing(noteID: note.id)
+        await finalize(note, sessionID: recovery.sessionID, duration: note.durationText, settings: settings)
     }
 
     public static func formatDuration(seconds: Int) -> String {
@@ -432,6 +282,7 @@ public final class RecordingCoordinator {
     }
 
     private func beginActiveSession(note: MeetingNote, session: MeetingSession, initialSegments: [TranscriptSegment]) {
+        resumeAutoScroll()
         activeNote = note
         recordingStartedAt = session.startedAt
         liveSegments = initialSegments
@@ -442,7 +293,7 @@ public final class RecordingCoordinator {
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, let startedAt = self.recordingStartedAt, self.phase.isRecording else { break }
+                guard let self, let startedAt = self.recordingStartedAt, !Task.isCancelled else { break }
                 self.elapsedSeconds = max(0, Int(Date().timeIntervalSince(startedAt)))
             }
         }
@@ -462,7 +313,7 @@ public final class RecordingCoordinator {
                     self.scheduleDebouncedFlush()
                 }
             } catch is CancellationError {
-                // Normal stop
+                return
             } catch {
                 self.lastError = "실시간 전사 수신 지연: \(self.describeHexError(error))"
             }
@@ -481,13 +332,13 @@ public final class RecordingCoordinator {
                 guard self.hasPendingFlush else { break }
                 self.hasPendingFlush = false
                 if let note = self.activeNote {
-                    if let updated = try? self.store.updateTranscript(
-                        of: note,
-                        segments: self.liveSegments,
-                        durationText: nil,
-                        status: .recording
-                    ) {
-                        self.activeNote = updated
+                    do {
+                        self.activeNote = try await self.store.updateTranscript(
+                            of: note, segments: self.liveSegments, durationText: nil, status: .recording
+                        )
+                    } catch {
+                        self.lastError = "전사 자동 저장 실패: \(error.localizedDescription)"
+                        self.hasPendingFlush = true
                     }
                 }
                 if !self.hasPendingFlush {
@@ -498,14 +349,15 @@ public final class RecordingCoordinator {
         }
     }
 
-    private func stopBackgroundRecordingTasks() {
+    private func stopBackgroundRecordingTasks() async {
         hasPendingFlush = false
         flushTask?.cancel()
-        flushTask = nil
         streamTask?.cancel()
         streamTask = nil
         timerTask?.cancel()
         timerTask = nil
+        await flushTask?.value
+        flushTask = nil
     }
 
     private func describeHexError(_ error: Error) -> String {
@@ -519,26 +371,6 @@ public final class RecordingCoordinator {
                 return "Hex 명령 실패 (exit \(code)): \(stderr)"
             case .invalidResponse(let msg):
                 return "Hex 응답 파싱 오류: \(msg)"
-            }
-        }
-        return error.localizedDescription
-    }
-
-    private func describeSummaryError(_ error: Error) -> String {
-        if let summaryError = error as? SummaryError {
-            switch summaryError {
-            case .cliNotFound(let name):
-                return "요약 CLI '\(name)'를 PATH에서 찾을 수 없습니다."
-            case .emptyTranscript:
-                return "전사 원문이 비어 있어 요약할 수 없습니다."
-            case .failed(let code, let stderr):
-                return stderr.isEmpty ? "요약 CLI 실패 (exit \(code))" : "exit \(code): \(stderr)"
-            case .timedOut(let seconds):
-                return "요약 시간이 \(seconds)초를 초과해 중단되었습니다."
-            case .cancelled:
-                return "요약이 취소되었습니다."
-            case .emptyOutput:
-                return "요약 CLI가 빈 결과를 반환했습니다."
             }
         }
         return error.localizedDescription

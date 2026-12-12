@@ -1,23 +1,26 @@
+import AppKit
 import NoteCore
 import SwiftUI
 
 struct SidebarView: View {
-    @Bindable var appState: AppState
+    let appState: AppState
 
     var body: some View {
-        let notes = appState.filteredNotes
-        List(notes, selection: $appState.selectedNoteID) { note in
+        @Bindable var library = appState.library
+        let notes = library.filteredNotes
+        List(notes, selection: $library.selectedNoteID) { note in
             NoteRowView(
                 note: note,
                 isLive: appState.coordinator.phase.isRecording && appState.coordinator.phase.activeNoteID == note.id,
-                isSummarizing: appState.coordinator.summarizingNoteIDs.contains(note.id)
+                isSummarizing: appState.summaries.summarizingNoteIDs.contains(note.id)
             )
             .tag(note.id)
             .contextMenu {
-                NoteFileActions(appState: appState, note: note)
+                NoteFileActions(note: note)
                 Divider()
                 Button("휴지통으로 이동", role: .destructive) {
-                    appState.trashNote(note)
+                    guard appState.canTrash(note) else { return }
+                    Task { await library.trash(note) }
                 }
                 .disabled(!appState.canTrash(note))
             }
@@ -25,11 +28,11 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .overlay {
             if notes.isEmpty {
-                if appState.sidebarQuery.isEmpty {
+                if library.query.isEmpty {
                     Text("저장된 회의가 없습니다")
                         .foregroundStyle(.secondary)
                 } else {
-                    ContentUnavailableView.search(text: appState.sidebarQuery)
+                    ContentUnavailableView.search(text: library.query)
                 }
             }
         }
@@ -37,13 +40,17 @@ struct SidebarView: View {
 }
 
 struct NoteFileActions: View {
-    let appState: AppState
     let note: MeetingNote
 
     var body: some View {
-        Button("Finder에서 보기", systemImage: "folder") { appState.revealInFinder(note) }
-        Button("기본 편집기로 열기", systemImage: "square.and.pencil") { appState.openInDefaultEditor(note) }
-        Button("터미널에서 폴더 열기", systemImage: "terminal") { appState.openTerminalAtDirectory(of: note) }
+        Button("Finder에서 보기", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([note.fileURL]) }
+        Button("기본 편집기로 열기", systemImage: "square.and.pencil") { NSWorkspace.shared.open(note.fileURL) }
+        Button("터미널에서 폴더 열기", systemImage: "terminal") {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-a", "Terminal", note.fileURL.deletingLastPathComponent().path]
+            try? process.run()
+        }
     }
 }
 

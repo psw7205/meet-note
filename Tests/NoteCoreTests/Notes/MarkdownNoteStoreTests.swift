@@ -10,7 +10,7 @@ struct MarkdownNoteStoreTests {
         return dir
     }
 
-    @Test func createRecordingNoteSanitizesKoreanEmojiSpecialCharsAndResolvesSameMinuteCollision() throws {
+    @Test func createRecordingNoteSanitizesKoreanEmojiSpecialCharsAndResolvesSameMinuteCollision() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -24,13 +24,13 @@ struct MarkdownNoteStoreTests {
         components.timeZone = .current
         let date = try #require(Calendar.current.date(from: components))
 
-        let first = try store.createRecordingNote(
+        let first = try await store.createRecordingNote(
             in: dir,
             date: date,
             title: "팀/주간:미팅 🚀",
             hexID: "hex-1"
         )
-        let second = try store.createRecordingNote(
+        let second = try await store.createRecordingNote(
             in: dir,
             date: date,
             title: "팀/주간:미팅 🚀",
@@ -50,7 +50,7 @@ struct MarkdownNoteStoreTests {
         #expect(reloadedFirst.contains("hex_id: hex-1"))
     }
 
-    @Test func loadAllScansOnlyTopLevelMarkdownFilesFlatlySortedByDateDescending() throws {
+    @Test func loadAllScansOnlyTopLevelMarkdownFilesFlatlySortedByDateDescending() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -68,22 +68,22 @@ struct MarkdownNoteStoreTests {
         let olderDate = Date(timeIntervalSince1970: 1_700_000_000)
         let newerDate = Date(timeIntervalSince1970: 1_700_010_000)
 
-        let older = try store.createRecordingNote(in: dir, date: olderDate, title: "이전 미팅", hexID: "old")
-        let newer = try store.createRecordingNote(in: dir, date: newerDate, title: "최신 미팅", hexID: "new")
+        let older = try await store.createRecordingNote(in: dir, date: olderDate, title: "이전 미팅", hexID: "old")
+        let newer = try await store.createRecordingNote(in: dir, date: newerDate, title: "최신 미팅", hexID: "new")
 
-        let notes = try store.loadAll(in: dir)
+        let notes = try await store.loadAll(in: dir)
         #expect(notes.count == 2)
         #expect(notes[0].fileURL == newer.fileURL)
         #expect(notes[1].fileURL == older.fileURL)
     }
 
-    @Test func updateTitleMutatesHeadingOnlyAndKeepsFilenameImmutable() throws {
+    @Test func updateTitleMutatesHeadingOnlyAndKeepsFilenameImmutable() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = MarkdownNoteStore()
-        let created = try store.createRecordingNote(in: dir, date: Date(), title: "초기 제목", hexID: "h1")
-        let updated = try store.updateTitle(of: created, to: "확정된 스프린트 제목")
+        let created = try await store.createRecordingNote(in: dir, date: Date(), title: "초기 제목", hexID: "h1")
+        let updated = try await store.updateTitle(of: created, to: "확정된 스프린트 제목")
 
         #expect(updated.fileURL == created.fileURL)
         #expect(updated.title == "확정된 스프린트 제목")
@@ -91,16 +91,28 @@ struct MarkdownNoteStoreTests {
         #expect(disk.contains("# 확정된 스프린트 제목"))
     }
 
-    @Test func searchMatchesAcrossTitleSummaryAndTranscriptCaseInsensitively() throws {
+    @Test func missingFileIsNotRecreatedFromAStaleSnapshot() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MarkdownNoteStore()
+        let note = try await store.createRecordingNote(in: dir, date: .now, title: "회의", hexID: "id")
+        try FileManager.default.removeItem(at: note.fileURL)
+        await #expect(throws: CocoaError.self) {
+            try await store.updateTitle(of: note, to: "편집 중")
+        }
+        #expect(!FileManager.default.fileExists(atPath: note.fileURL.path))
+    }
+
+    @Test func searchMatchesAcrossTitleSummaryAndTranscriptCaseInsensitively() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = MarkdownNoteStore()
-        let n1 = try store.createRecordingNote(in: dir, date: Date(), title: "아키텍처 리뷰", hexID: "1")
-        let n2Base = try store.createRecordingNote(in: dir, date: Date().addingTimeInterval(60), title: "주간 동기화", hexID: "2")
-        let n2 = try store.updateSummary(of: n2Base, summary: "Kubernetes 업그레이드 확정", summarizer: "agy", status: .done)
-        let n3Base = try store.createRecordingNote(in: dir, date: Date().addingTimeInterval(120), title: "1:1 미팅", hexID: "3")
-        let n3 = try store.updateTranscript(
+        let n1 = try await store.createRecordingNote(in: dir, date: Date(), title: "아키텍처 리뷰", hexID: "1")
+        let n2Base = try await store.createRecordingNote(in: dir, date: Date().addingTimeInterval(60), title: "주간 동기화", hexID: "2")
+        let n2 = try await store.updateSummary(of: n2Base, summary: "Kubernetes 업그레이드 확정", summarizer: "agy", status: .done)
+        let n3Base = try await store.createRecordingNote(in: dir, date: Date().addingTimeInterval(120), title: "1:1 미팅", hexID: "3")
+        let n3 = try await store.updateTranscript(
             of: n3Base,
             segments: [TranscriptSegment(offsetMs: 1000, speaker: "You", text: "배포 파이프라인 개선")],
             durationText: "10m",
@@ -108,9 +120,9 @@ struct MarkdownNoteStoreTests {
         )
 
         let all = [n1, n2, n3]
-        #expect(store.search(all, query: "아키텍처").map(\.fileURL) == [n1.fileURL])
-        #expect(store.search(all, query: "kubernetes").map(\.fileURL) == [n2.fileURL])
-        #expect(store.search(all, query: "파이프라인").map(\.fileURL) == [n3.fileURL])
-        #expect(store.search(all, query: "   ").count == 3)
+        #expect(await store.search(all, query: "아키텍처").map(\.fileURL) == [n1.fileURL])
+        #expect(await store.search(all, query: "kubernetes").map(\.fileURL) == [n2.fileURL])
+        #expect(await store.search(all, query: "파이프라인").map(\.fileURL) == [n3.fileURL])
+        #expect(await store.search(all, query: "   ").count == 3)
     }
 }

@@ -136,6 +136,28 @@ struct CLIHexClientTests {
         #expect(stateStep.current >= 3)
     }
 
+    @Test func retryAfterLostStopResponseAcceptsOnlyConfirmedIdle() async throws {
+        let runner = StubCommandRunner { _, args, _ in
+            if args.first == "status" {
+                return CommandResult(exitCode: 0, stdout: #"{"meeting":{"state":"idle"}}"#, stderr: "")
+            }
+            return CommandResult(exitCode: 1, stdout: "", stderr: "already stopped")
+        }
+        let client = CLIHexClient(runner: runner, binaryURLProvider: { URL(fileURLWithPath: "/usr/bin/true") })
+        try await client.stopMeeting(id: "meeting")
+    }
+
+    @Test func unavailableStatusDoesNotConfirmStop() async {
+        let runner = StubCommandRunner { _, args, _ in
+            if args.first == "status" { throw HexError.daemonNotRunning }
+            return CommandResult(exitCode: 0, stdout: "{}", stderr: "")
+        }
+        let client = CLIHexClient(runner: runner, binaryURLProvider: { URL(fileURLWithPath: "/usr/bin/true") })
+        await #expect(throws: HexError.daemonNotRunning) {
+            try await client.stopMeeting(id: "current")
+        }
+    }
+
     @Test func startMeetingThrowsNotInstalledWhenBinaryMissing() async throws {
         let runner = StubCommandRunner { _, _, _ in
             CommandResult(exitCode: 0, stdout: "", stderr: "")

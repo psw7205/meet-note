@@ -31,7 +31,7 @@ public protocol CommandRunner: Sendable {
     ) async throws -> CommandResult
 }
 
-public final class ProcessCommandRunner: CommandRunner, @unchecked Sendable {
+public final class ProcessCommandRunner: CommandRunner {
     public init() {}
 
     public func run(

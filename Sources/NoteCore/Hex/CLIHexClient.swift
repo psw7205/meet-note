@@ -1,6 +1,6 @@
 import Foundation
 
-public final class CLIHexClient: HexClient, @unchecked Sendable {
+public final class CLIHexClient: HexClient {
     private let runner: CommandRunner
     private let pollInterval: Duration
     private let binaryURLProvider: @Sendable () -> URL?
@@ -64,6 +64,9 @@ public final class CLIHexClient: HexClient, @unchecked Sendable {
         }
         let result = try await runHex(binary, arguments: args, timeout: .seconds(20))
         guard result.exitCode == 0 else {
+            if let current = try? await status(), current.daemonRunning, current.meetingState == .idle {
+                return
+            }
             throw HexError.commandFailed(code: result.exitCode, stderr: result.stderr)
         }
 
@@ -71,18 +74,20 @@ public final class CLIHexClient: HexClient, @unchecked Sendable {
         let deadline = ContinuousClock.now + .seconds(120)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            if let current = try? await status() {
-                let isBusy = current.meetingState == .stopping
-                    || current.meetingState == .transcribing
-                    || (current.meetingState == .recording && current.meetingID == id)
-                if !isBusy {
-                    return
-                }
-            } else {
+            let current = try await status()
+            guard current.daemonRunning else { throw HexError.daemonNotRunning }
+            switch current.meetingState {
+            case .idle:
                 return
+            case .recording where id != "latest" && current.meetingID != nil && current.meetingID != id:
+                return
+            case .unknown:
+                throw HexError.invalidResponse("Unknown meeting state after stop")
+            default:
+                try await Task.sleep(for: pollInterval)
             }
-            try await Task.sleep(for: pollInterval)
         }
+        throw HexError.invalidResponse("Meeting stop timed out")
     }
 
     public func fetchTranscript(id: String, fromMs: Int?) async throws -> [TranscriptSegment] {
@@ -198,7 +203,7 @@ public final class CLIHexClient: HexClient, @unchecked Sendable {
         let meetingID = (meetingObj?["id"] as? String) ?? (root["meeting_id"] as? String)
         let rawState = (meetingObj?["state"] as? String)
             ?? (root["state"] as? String)
-            ?? "idle"
+            ?? "unknown"
         let normalizedState = rawState.lowercased()
 
         let runningFlag = (root["running"] as? Bool)

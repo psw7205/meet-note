@@ -23,6 +23,7 @@ public struct TranscriptSearchEngine: Sendable {
 
         var results: [TranscriptMatch] = []
         for (index, row) in rows.enumerated() {
+            if Task.isCancelled { return [] }
             let ranges = matches(in: text(row), query: needle)
             for (occurrence, range) in ranges.enumerated() {
                 results.append(

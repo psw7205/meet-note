@@ -1,6 +1,6 @@
 import Foundation
 
-public final class CLISummarizer: Summarizer, @unchecked Sendable {
+public final class CLISummarizer: Summarizer {
     private let runner: CommandRunner
     private let executableResolver: @Sendable (String) -> URL?
     private let environmentProvider: @Sendable () -> [String: String]
