@@ -127,10 +127,10 @@ final class AppState {
         }
     }
 
-    func summarize(note: MeetingNote, preset: SummarizerPresetID? = nil, prompt: String? = nil) async {
+    func summarize(note: MeetingNote, preset: SummarizerPresetID? = nil, prompt: PromptPreset? = nil) async {
         await summaries.summarize(
             note: note, preset: preset ?? settings.selectedPreset,
-            prompt: prompt ?? settings.activePromptPreset.body, settings: settings
+            prompt: prompt ?? settings.activePromptPreset, settings: settings
         )
     }
 

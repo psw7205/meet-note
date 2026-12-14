@@ -8,6 +8,7 @@ struct NoteDetailView: View {
 
     private enum ReadingMode { case summary, transcript }
     @State private var section: ReadingMode
+    @State private var summaryIndex = 0
     @State private var prepared: PreparedNote?
     @State private var showErrorDetails = false
 
@@ -22,12 +23,17 @@ struct NoteDetailView: View {
         appState.summaries.summarizingNoteIDs.contains(note.id)
     }
 
+    private var selectedSummary: SummaryVersion? {
+        note.summaries.indices.contains(summaryIndex) ? note.summaries[summaryIndex] : note.summaries.first
+    }
+
     private var canSummarize: Bool {
         !isSummarizing && !note.transcriptMarkdown.isEmpty && note.status != .recording
             && appState.coordinator.phase.activeNoteID != note.id
     }
 
     var body: some View {
+        let markdown = note.origin == .externalReadOnly ? note.rawMarkdown : selectedSummary?.markdown ?? ""
         VStack(spacing: 0) {
             NoteHeading(appState: appState, note: note)
                 .padding(.horizontal, 24)
@@ -37,7 +43,10 @@ struct NoteDetailView: View {
                 reader
             } else {
                 summaryStatus
-                if section == .summary && note.summaryMarkdown.isEmpty {
+                if section == .summary && (note.summaries.count > 1 || selectedSummary?.createdAt != nil) {
+                    summaryHistory
+                }
+                if section == .summary && note.summaries.isEmpty {
                     if !isSummarizing && appState.summaries.summaryErrors[note.id] == nil {
                         ContentUnavailableView {
                             Label("요약이 없습니다", systemImage: "text.alignleft")
@@ -55,8 +64,12 @@ struct NoteDetailView: View {
                 }
             }
         }
-        .task(id: note.rawMarkdown) {
-            let content = await PreparedNote.prepare(note, reusing: prepared)
+        .onChange(of: note.summaries.count) { previous, count in
+            summaryIndex = 0
+            if count > previous { section = .summary }
+        }
+        .task(id: [markdown, note.transcriptMarkdown]) {
+            let content = await PreparedNote.prepare(note, markdown: markdown, reusing: prepared)
             guard !Task.isCancelled else { return }
             prepared = content
         }
@@ -78,10 +91,9 @@ struct NoteDetailView: View {
             }
             ToolbarItem {
                 Menu("더보기", systemImage: "ellipsis.circle") {
-                    if note.origin == .managed && !note.summaryMarkdown.isEmpty {
+                    if note.origin == .managed, let selectedSummary {
                         Button("요약 복사", systemImage: "doc.on.doc") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(note.summaryMarkdown, forType: .string)
+                            selectedSummary.copy(to: .general)
                         }
                         Divider()
                     }
@@ -91,6 +103,41 @@ struct NoteDetailView: View {
                 .help("더보기")
             }
         }
+    }
+
+    private var summaryHistory: some View {
+        HStack(spacing: 12) {
+            if note.summaries.count > 1 {
+                Menu {
+                    Picker("요약 기록", selection: $summaryIndex) {
+                        ForEach(note.summaries.indices, id: \.self) { index in
+                            let version = note.summaries[index]
+                            Text("\(versionTitle(index)) - \(version.label)").tag(index)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("요약 기록 (\(note.summaries.count))", systemImage: "clock.arrow.circlepath")
+                }
+                .fixedSize()
+                .accessibilityIdentifier("summary.history")
+                Text(versionTitle(summaryIndex)).fontWeight(.medium)
+            }
+            if let selectedSummary {
+                Text(selectedSummary.label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(selectedSummary.label)
+            }
+            Spacer()
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 8)
+    }
+
+    private func versionTitle(_ index: Int) -> String {
+        index == 0 ? "최신" : "버전 \(note.summaries.count - index)"
     }
 
     @ViewBuilder
@@ -119,7 +166,7 @@ struct NoteDetailView: View {
                 Menu("프롬프트 선택 (\(appState.settings.selectedPreset.displayName))") {
                     ForEach(appState.settings.promptPresets) { prompt in
                         Button(prompt.name) {
-                            Task { await appState.summarize(note: note, prompt: prompt.body) }
+                            Task { await appState.summarize(note: note, prompt: prompt) }
                         }
                     }
                 }
@@ -201,7 +248,9 @@ private struct NoteHeading: View {
                     Label("읽기 전용", systemImage: "lock")
                 } else {
                     if let duration = note.durationText { Text("· \(duration)") }
-                    if let summarizer = note.summarizer { Text("· \(summarizer)") }
+                    if note.summaries.count == 1, note.summaries.first?.createdAt == nil, let summarizer = note.summarizer {
+                        Text("· \(summarizer)")
+                    }
                 }
             }
             .font(.subheadline)
@@ -214,5 +263,17 @@ private struct NoteHeading: View {
         appState.library.finishEditing(note, title: draft)
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = trimmed.isEmpty ? note.title : trimmed
+    }
+}
+
+extension SummaryVersion {
+    fileprivate var label: String {
+        let date = createdAt?.formatted(date: .abbreviated, time: .standard) ?? "기존 요약"
+        return [date, summarizer, promptName].compactMap { $0 }.joined(separator: " / ")
+    }
+
+    @MainActor func copy(to pasteboard: NSPasteboard) {
+        pasteboard.clearContents()
+        pasteboard.setString(markdown, forType: .string)
     }
 }

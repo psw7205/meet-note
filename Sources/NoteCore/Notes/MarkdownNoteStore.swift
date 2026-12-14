@@ -104,11 +104,10 @@ public actor MarkdownNoteStore {
             date: date,
             durationText: nil,
             hexID: hexID,
-            summarizer: nil,
             status: .recording,
             origin: .managed,
             title: displayTitle,
-            summaryMarkdown: "",
+            summaries: [],
             transcriptMarkdown: "",
             segments: [],
             rawMarkdown: ""
@@ -161,26 +160,32 @@ public actor MarkdownNoteStore {
         return MarkdownCodec.parse(markdown: updated, fileURL: note.fileURL, fallbackDate: note.date)
     }
 
-    public func updateSummary(
+    public func addSummary(
         of note: MeetingNote,
         summary: String,
         summarizer: String,
-        status: NoteStatus
+        promptName: String
     ) throws -> MeetingNote {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
         let current = try read(note)
-        guard current.hexID == note.hexID, current.summaryMarkdown == note.summaryMarkdown,
+        guard current.hexID == note.hexID, current.summaries == note.summaries,
               current.transcriptMarkdown == note.transcriptMarkdown else { throw NoteStoreError.contentChanged }
-        let updatedRaw = try SummarySectionUpdater.replaceSummary(
+        let updatedRaw = try SummarySectionUpdater.addSummary(
             in: current.rawMarkdown,
             newSummary: summary,
             summarizer: summarizer,
-            status: status
+            promptName: promptName
         )
+        let updated = MarkdownCodec.parse(markdown: updatedRaw, fileURL: note.fileURL, fallbackDate: note.date)
+        guard updated.transcriptMarkdown == current.transcriptMarkdown,
+              updated.summaries.count == current.summaries.count + 1,
+              updated.summaries.dropFirst().elementsEqual(current.summaries) else {
+            throw NoteStoreError.invalidMarkdownStructure
+        }
         try saveAtomic(updatedRaw, to: note.fileURL)
-        return MarkdownCodec.parse(markdown: updatedRaw, fileURL: note.fileURL, fallbackDate: note.date)
+        return updated
     }
 
     public func updateTranscript(

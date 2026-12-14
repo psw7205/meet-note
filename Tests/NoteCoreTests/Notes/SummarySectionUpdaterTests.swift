@@ -5,8 +5,8 @@ import Testing
 struct SummarySectionUpdaterTests {
     @Test func insertingMissingSummaryPreservesTranscriptAndFollowingSections() throws {
         let body = "## 전사 원문\n[00:01] You: 첫 줄\n둘째 줄\n## 메모\n보존\n"
-        let updated = try SummarySectionUpdater.replaceSummary(
-            in: "# 회의\n\(body)", newSummary: "결론", summarizer: "custom", status: .done
+        let updated = try SummarySectionUpdater.addSummary(
+            in: "# 회의\n\(body)", newSummary: "결론", summarizer: "custom", promptName: "기본"
         )
         #expect(updated.hasSuffix(body))
         let note = MarkdownCodec.parse(markdown: updated, fileURL: URL(fileURLWithPath: "/a.md"), fallbackDate: .now)
@@ -29,8 +29,8 @@ struct SummarySectionUpdaterTests {
         let raw = "---\r\nhex_id: abc\r\nstatus: recording\r\n---\r\n# 회의\r\n## 전사 원문\r\n내용\r\n"
         let file = URL(fileURLWithPath: "/a.md")
         #expect(MarkdownCodec.parse(markdown: raw, fileURL: file, fallbackDate: .now).hexID == "abc")
-        let updated = try SummarySectionUpdater.replaceSummary(
-            in: raw, newSummary: "요약", summarizer: "custom", status: .done
+        let updated = try SummarySectionUpdater.addSummary(
+            in: raw, newSummary: "요약", summarizer: "custom", promptName: "기본"
         )
         let note = MarkdownCodec.parse(markdown: updated, fileURL: file, fallbackDate: .now)
         #expect(note.hexID == "abc")
@@ -39,7 +39,7 @@ struct SummarySectionUpdaterTests {
         #expect(updated.hasSuffix("## 전사 원문\r\n내용\r\n"))
     }
 
-    @Test func replaceSummaryPreservesTranscriptByteForByteWithMarkers() throws {
+    @Test func addSummaryPreservesTranscriptByteForByteWithMarkers() throws {
         let transcriptBlock = """
         ## 전사 원문
         <!-- note:transcript:start -->
@@ -65,21 +65,21 @@ struct SummarySectionUpdaterTests {
         \(transcriptBlock)
         """
 
-        let updated = try SummarySectionUpdater.replaceSummary(
+        let updated = try SummarySectionUpdater.addSummary(
             in: original,
             newSummary: "### 핵심 요약\n- 새 요약 내용",
             summarizer: "claude",
-            status: .done
+            promptName: "기본"
         )
 
         #expect(updated.contains("summarizer: claude"))
         #expect(updated.contains("status: done"))
         #expect(updated.contains("- 새 요약 내용"))
-        #expect(!updated.contains("이전 요약"))
+        #expect(updated.contains("이전 요약"))
         #expect(updated.hasSuffix(transcriptBlock))
     }
 
-    @Test func replaceSummaryWorksWhenExternalEditorRemovedCommentMarkers() throws {
+    @Test func addSummaryPreservesUnmarkedSummary() throws {
         let transcriptTail = """
         ## 전사 원문
         [00:00] You: 마커 없이도 이 구간은 바이트 단위로 유지.
@@ -99,20 +99,20 @@ struct SummarySectionUpdaterTests {
         \(transcriptTail)
         """
 
-        let updated = try SummarySectionUpdater.replaceSummary(
+        let updated = try SummarySectionUpdater.addSummary(
             in: original,
             newSummary: "### 핵심 요약\n- 재요약 성공",
             summarizer: "codex",
-            status: .done
+            promptName: "기본"
         )
 
         #expect(updated.contains("summarizer: codex"))
         #expect(updated.contains("- 재요약 성공"))
-        #expect(!updated.contains("마커를 지워버린 요약"))
+        #expect(updated.contains("마커를 지워버린 요약"))
         #expect(updated.hasSuffix(transcriptTail))
     }
 
-    @Test func replaceSummaryRefusesExternalReadOnlyNote() {
+    @Test func addSummaryRefusesExternalReadOnlyNote() {
         let external = """
         # 외부 노트
 
@@ -120,11 +120,11 @@ struct SummarySectionUpdaterTests {
         """
 
         #expect(throws: NoteStoreError.readOnlyExternalNote) {
-            try SummarySectionUpdater.replaceSummary(
+            try SummarySectionUpdater.addSummary(
                 in: external,
                 newSummary: "요약",
                 summarizer: "agy",
-                status: .done
+                promptName: "기본"
             )
         }
     }

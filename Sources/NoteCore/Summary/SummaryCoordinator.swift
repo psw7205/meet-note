@@ -21,14 +21,14 @@ public final class SummaryCoordinator {
         guard settings.autoSummarizeAfterRecording, !note.segments.isEmpty else { return }
         await summarize(
             note: note, preset: settings.selectedPreset,
-            prompt: settings.activePromptPreset.body, settings: settings
+            prompt: settings.activePromptPreset, settings: settings
         )
     }
 
     public func summarize(
         note: MeetingNote,
         preset: SummarizerPresetID,
-        prompt: String,
+        prompt: PromptPreset,
         settings: AppSettings
     ) async {
         guard note.origin == .managed else { return }
@@ -57,7 +57,7 @@ public final class SummaryCoordinator {
                     SummaryRequest(
                         transcriptText: transcriptInput,
                         preset: preset,
-                        prompt: prompt,
+                        prompt: prompt.body,
                         customTemplate: preset == .custom ? settings.customCommandTemplate : nil,
                         timeoutSeconds: settings.summaryTimeoutSeconds
                     )
@@ -65,11 +65,11 @@ public final class SummaryCoordinator {
                 try Task.checkCancellation()
                 guard isCurrentRun() else { return }
 
-                _ = try await self.store.updateSummary(
+                _ = try await self.store.addSummary(
                     of: currentNote,
                     summary: output,
                     summarizer: preset.rawValue,
-                    status: .done
+                    promptName: prompt.name
                 )
             } catch {
                 guard isCurrentRun() else { return }

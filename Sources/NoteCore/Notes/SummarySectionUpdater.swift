@@ -1,35 +1,57 @@
 import Foundation
 
 public enum SummarySectionUpdater {
-    public static func replaceSummary(
+    public static func addSummary(
         in rawMarkdown: String,
         newSummary: String,
         summarizer: String,
-        status: NoteStatus
+        promptName: String
     ) throws -> String {
         try assertManaged(rawMarkdown)
-
-        let updatedFM = upsertFrontmatterFields(
-            in: rawMarkdown,
-            updates: [("summarizer", summarizer), ("status", status.rawValue)]
-        )
-        let trimmedSummary = newSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let start = updatedFM.range(of: MarkdownCodec.summaryStartMarker),
-           let end = updatedFM.range(of: MarkdownCodec.summaryEndMarker, range: start.upperBound..<updatedFM.endIndex)
-        {
-            let replacement = trimmedSummary.isEmpty ? "\n" : "\n\(trimmedSummary)\n"
-            return String(updatedFM[..<start.upperBound]) + replacement + String(updatedFM[end.lowerBound...])
-        }
-
-        if let range = MarkdownCodec.sectionRange(in: updatedFM, heading: "## 요약") {
-            return updatedFM.replacingCharacters(in: range, with: "\n\(trimmedSummary)\n\n")
-        }
-        guard let transcript = updatedFM.range(of: #"(?m)^##[ \t]+전사 원문[ \t]*$"#, options: .regularExpression) else {
+        let content = newSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { throw SummaryError.emptyOutput }
+        guard !summarizer.contains(where: \.isNewline), !promptName.contains(where: \.isNewline),
+              !summarizer.contains(" | "),
+              ![content, summarizer, promptName].contains(where: { $0.contains("<!-- note:") }) else {
             throw NoteStoreError.invalidMarkdownStructure
         }
-        let section = ["## 요약", MarkdownCodec.summaryStartMarker, trimmedSummary, MarkdownCodec.summaryEndMarker, "", ""]
-        return String(updatedFM[..<transcript.lowerBound]) + section.joined(separator: "\n") + updatedFM[transcript.lowerBound...]
+
+        var updated = upsertFrontmatterFields(
+            in: rawMarkdown,
+            updates: [("summarizer", summarizer), ("status", NoteStatus.done.rawValue)]
+        )
+        let block = MarkdownCodec.summaryBlock(SummaryVersion(
+            createdAt: .now, summarizer: summarizer, promptName: promptName, markdown: content
+        ))
+
+        func includingLegacySummary(_ previous: Substring) -> String {
+            let trimmed = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return block }
+            let (fields, _) = MarkdownCodec.splitFrontmatter(rawMarkdown)
+            let legacy = SummaryVersion(
+                createdAt: nil, summarizer: fields["summarizer"], promptName: nil,
+                markdown: previous.trimmingCharacters(in: .newlines)
+            )
+            return block + "\n\n" + MarkdownCodec.summaryBlock(legacy)
+        }
+
+        if let first = try MarkdownCodec.summaryRanges(in: updated).first {
+            let previous = MarkdownCodec.summaryContent(updated[first])
+            if MarkdownCodec.versionHeader(in: previous.trimmingCharacters(in: .whitespacesAndNewlines)) != nil {
+                updated.insert(contentsOf: block + "\n\n", at: first.lowerBound)
+            } else {
+                updated.replaceSubrange(first, with: includingLegacySummary(previous))
+            }
+        } else if let section = MarkdownCodec.sectionRange(in: updated, heading: "## 요약") {
+            let blocks = includingLegacySummary(updated[section])
+            updated.replaceSubrange(section, with: "\n\(blocks)\n\n")
+        } else {
+            guard let transcript = updated.range(of: #"(?m)^##[ \t]+전사 원문[ \t]*$"#, options: .regularExpression) else {
+                throw NoteStoreError.invalidMarkdownStructure
+            }
+            updated.insert(contentsOf: "## 요약\n\(block)\n\n", at: transcript.lowerBound)
+        }
+        return updated
     }
 
     static func updateStatus(in raw: String, status: NoteStatus, durationText: String? = nil) throws -> String {

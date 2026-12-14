@@ -147,6 +147,14 @@ struct RecordingCoordinatorTests {
         #expect(finalRaw.contains("- 자동 요약 완료"))
         #expect(finalRaw.contains("실시간 전사 1"))
         #expect(finalRaw.contains("확정 전사 2"))
+        let automatic = try #require(try await store.loadAll(in: dir).first)
+        #expect(automatic.summaries.map(\.promptName) == [settings.activePromptPreset.name])
+        let prompt = PromptPreset(name: "결정 사항", body: "결정 내용만 정리")
+        await coordinator.summaries.summarize(note: automatic, preset: .claude, prompt: prompt, settings: settings)
+        let manual = try await store.read(automatic)
+        #expect(manual.summaries.map(\.promptName) == [prompt.name, settings.activePromptPreset.name])
+        #expect(manual.summaries.map(\.summarizer) == ["claude", "agy"])
+        #expect(!manual.rawMarkdown.contains(prompt.body))
     }
 
     @Test func autoScrollPauseAccumulatesUnreadCountAndResetsOnResume() async throws {
@@ -414,6 +422,29 @@ struct RecordingCoordinatorTests {
         #expect(saved.hasSuffix(body))
     }
 
+    @Test func failedAndCancelledRetriesLeaveHistoryIntact() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MarkdownNoteStore()
+        let file = dir.appendingPathComponent("retry.md")
+        try "# 회의\n## 요약\n처음\n## 전사 원문\n발언".write(to: file, atomically: true, encoding: .utf8)
+        let base = try #require(try await store.loadAll(in: dir).first)
+        let note = try await store.addSummary(of: base, summary: "최근", summarizer: "agy", promptName: "기본")
+        let coordinator = SummaryCoordinator(store: store, summarizer: FakeSummarizer(result: " "))
+        await coordinator.summarize(note: note, preset: .agy, prompt: AppSettings.defaultPromptPreset, settings: .default)
+        let failed = try await store.read(note)
+        #expect(failed.status == .failed)
+        #expect(failed.summaries == note.summaries)
+
+        coordinator.onNotesChanged = { [weak coordinator] in
+            coordinator?.cancelSummarization(for: note.id)
+        }
+        await coordinator.summarize(note: failed, preset: .agy, prompt: AppSettings.defaultPromptPreset, settings: .default)
+        let cancelled = try await store.read(note)
+        #expect(cancelled.status == .done)
+        #expect(cancelled.summaries == note.summaries)
+    }
+
     @Test(arguments: [true, false])
     func externalSummaryEditSurvivesCancellationOrCompletion(cancel: Bool) async throws {
         let dir = try makeTempDir()
@@ -423,7 +454,7 @@ struct RecordingCoordinatorTests {
         let store = MarkdownNoteStore()
         let note = try #require(try await store.loadAll(in: dir).first)
         let coordinator = SummaryCoordinator(store: store, summarizer: EditingSummarizer(file: file, cancel: cancel))
-        await coordinator.summarize(note: note, preset: .custom, prompt: "요약", settings: .default)
+        await coordinator.summarize(note: note, preset: .custom, prompt: AppSettings.defaultPromptPreset, settings: .default)
         let result = try await store.read(note)
         #expect(result.summaryMarkdown == "외부에서 편집")
         #expect(result.transcriptMarkdown == "발언")
@@ -446,7 +477,7 @@ struct RecordingCoordinatorTests {
                 coordinator.cancelSummarization(for: note.id)
             }
         }
-        await coordinator.summarize(note: note, preset: .agy, prompt: "요약", settings: .default)
+        await coordinator.summarize(note: note, preset: .agy, prompt: AppSettings.defaultPromptPreset, settings: .default)
         coordinator.onNotesChanged = nil
 
         let saved = try #require(await store.loadAll(in: dir).first)
@@ -473,12 +504,12 @@ struct RecordingCoordinatorTests {
         let settings = AppSettings.default
 
         let firstTask = Task {
-            await coordinator.summarize(note: note, preset: .agy, prompt: "1차", settings: settings)
+            await coordinator.summarize(note: note, preset: .agy, prompt: settings.activePromptPreset, settings: settings)
         }
         try await Task.sleep(for: .milliseconds(30))
 
         let secondTask = Task {
-            await coordinator.summarize(note: note, preset: .claude, prompt: "2차", settings: settings)
+            await coordinator.summarize(note: note, preset: .claude, prompt: PromptPreset(name: "결정 사항", body: "2차"), settings: settings)
         }
         await firstTask.value
         await secondTask.value

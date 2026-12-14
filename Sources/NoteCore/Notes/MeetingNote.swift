@@ -27,6 +27,13 @@ public struct TranscriptSegment: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct SummaryVersion: Equatable, Sendable {
+    public let createdAt: Date?
+    public let summarizer: String?
+    public let promptName: String?
+    public let markdown: String
+}
+
 public struct MeetingNote: Identifiable, Equatable, Sendable {
     public var id: URL { fileURL }
     public var hasStructuredTranscript: Bool {
@@ -36,11 +43,12 @@ public struct MeetingNote: Identifiable, Equatable, Sendable {
     public let date: Date
     public let durationText: String?
     public let hexID: String?
-    public let summarizer: String?
+    public var summarizer: String? { summaries.first?.summarizer }
     public let status: NoteStatus
     public let origin: NoteOrigin
     public let title: String
-    public let summaryMarkdown: String
+    public let summaries: [SummaryVersion]
+    public var summaryMarkdown: String { summaries.first?.markdown ?? "" }
     public let transcriptMarkdown: String
     public let segments: [TranscriptSegment]
     public let rawMarkdown: String
@@ -50,11 +58,10 @@ public struct MeetingNote: Identifiable, Equatable, Sendable {
         date: Date,
         durationText: String?,
         hexID: String?,
-        summarizer: String?,
         status: NoteStatus,
         origin: NoteOrigin,
         title: String,
-        summaryMarkdown: String,
+        summaries: [SummaryVersion],
         transcriptMarkdown: String,
         segments: [TranscriptSegment],
         rawMarkdown: String
@@ -63,11 +70,10 @@ public struct MeetingNote: Identifiable, Equatable, Sendable {
         self.date = date
         self.durationText = durationText
         self.hexID = hexID
-        self.summarizer = summarizer
         self.status = status
         self.origin = origin
         self.title = title
-        self.summaryMarkdown = summaryMarkdown
+        self.summaries = summaries
         self.transcriptMarkdown = transcriptMarkdown
         self.segments = segments
         self.rawMarkdown = rawMarkdown
@@ -109,11 +115,10 @@ extension MeetingNote {
                 date: note.date,
                 durationText: note.durationText,
                 hexID: note.hexID,
-                summarizer: note.summarizer,
                 status: note.status,
                 origin: note.origin,
                 title: editingExisting.title,
-                summaryMarkdown: note.summaryMarkdown,
+                summaries: note.summaries,
                 transcriptMarkdown: note.transcriptMarkdown,
                 segments: note.segments,
                 rawMarkdown: note.rawMarkdown

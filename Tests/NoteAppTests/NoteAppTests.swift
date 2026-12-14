@@ -5,6 +5,19 @@ import Testing
 
 @MainActor
 struct NoteAppTests {
+    @Test func copyingPreviousSummaryIncludesOnlyItsMarkdown() throws {
+        let original = "# 회의\n## 요약\n### 결정 사항\n- **목요일** 배포\n## 전사 원문\n발언"
+        let raw = try SummarySectionUpdater.addSummary(
+            in: original, newSummary: "금요일 배포", summarizer: "agy", promptName: "기본"
+        )
+        let note = MarkdownCodec.parse(markdown: raw, fileURL: URL(fileURLWithPath: "/meeting.md"), fallbackDate: .now)
+        let previous = try #require(note.summaries.last)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        previous.copy(to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "### 결정 사항\n- **목요일** 배포")
+    }
+
     @Test func searchUsesDisplayedTextAndDistinguishesRepeatedWords() async throws {
         let content = ReadingContent.markdown("### 결정 사항\n- **배포** 일정과 배포 담당자\n[문서](https://example.com)")
         guard case .markdown(let rows) = content else {
@@ -29,7 +42,7 @@ struct NoteAppTests {
             markdown: "# 회의\n## 전사 원문\n[00:01] You: 첫 줄\n둘째 줄\n[00:02] Them: 셋째 줄",
             fileURL: URL(fileURLWithPath: "/mixed.md"), fallbackDate: .now
         )
-        let content = await PreparedNote.prepare(note, reusing: nil).transcript
+        let content = await PreparedNote.prepare(note, markdown: "", reusing: nil).transcript
         let found = await SearchResults.find(ReaderSearch(content: content, query: "줄"))
         #expect(found.matches.map(\.segmentIndex) == [0, 1, 2])
         #expect(found.byRow[1]?.count == 1)

@@ -33,12 +33,7 @@ public enum MarkdownCodec {
 
         let origin: NoteOrigin = (hexID != nil || hasTranscriptHeading) ? .managed : .externalReadOnly
 
-        let summaryMarkdown = extractSection(
-            in: body,
-            startMarker: summaryStartMarker,
-            endMarker: summaryEndMarker,
-            heading: "## 요약"
-        )
+        let summaries = parseSummaries(in: body, fallbackSummarizer: summarizer)
         let transcriptMarkdown = extractSection(
             in: body,
             startMarker: transcriptStartMarker,
@@ -48,7 +43,7 @@ public enum MarkdownCodec {
 
         let segments = parseSegments(from: transcriptMarkdown)
         let status: NoteStatus = frontmatter["status"].flatMap(NoteStatus.init(rawValue:)) ?? (
-            summaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .transcribed : .done
+            summaries.isEmpty ? .transcribed : .done
         )
         let title = extractTitle(from: body) ?? fileURL.deletingPathExtension().lastPathComponent
 
@@ -57,11 +52,10 @@ public enum MarkdownCodec {
             date: date,
             durationText: durationText,
             hexID: hexID,
-            summarizer: summarizer,
             status: status,
             origin: origin,
             title: title,
-            summaryMarkdown: summaryMarkdown,
+            summaries: summaries,
             transcriptMarkdown: transcriptMarkdown,
             segments: segments,
             rawMarkdown: markdown
@@ -84,17 +78,17 @@ public enum MarkdownCodec {
         fmLines.append("---")
 
         let transcriptBody = note.segments.isEmpty ? note.transcriptMarkdown : formatSegments(note.segments)
-        let summaryBody = note.summaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var lines: [String] = fmLines
         lines.append("# \(note.title)")
         lines.append("")
         lines.append("## 요약")
-        lines.append(summaryStartMarker)
-        if !summaryBody.isEmpty {
-            lines.append(summaryBody)
+        if note.summaries.isEmpty {
+            lines.append(summaryStartMarker)
+            lines.append(summaryEndMarker)
+        } else {
+            lines.append(note.summaries.map(summaryBlock).joined(separator: "\n\n"))
         }
-        lines.append(summaryEndMarker)
         lines.append("")
         lines.append("## 전사 원문")
         lines.append(transcriptStartMarker)
@@ -103,6 +97,68 @@ public enum MarkdownCodec {
         }
         lines.append(transcriptEndMarker)
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    // Each version has its own marker pair. The first pair remains the current summary.
+    private static let versionMarker = "<!-- note:version -->"
+
+    static func summaryBlock(_ version: SummaryVersion) -> String {
+        let date = version.createdAt.map(formatISO8601Date) ?? "기존 요약"
+        let label = [date, version.summarizer, version.promptName].compactMap { $0 }.joined(separator: " | ")
+        return [summaryStartMarker, "### \(label) \(versionMarker)", "", version.markdown, summaryEndMarker]
+            .joined(separator: "\n")
+    }
+
+    static func summaryContent(_ block: Substring) -> Substring {
+        block.dropFirst(summaryStartMarker.count).dropLast(summaryEndMarker.count)
+    }
+
+    static func versionHeader(in content: String) -> Substring? {
+        let header = content.prefix { !$0.isNewline }
+        return header.hasPrefix("### ") && header.hasSuffix(" \(versionMarker)") ? header : nil
+    }
+
+    static func summaryRanges(in text: String) throws -> [Range<String.Index>] {
+        var ranges: [Range<String.Index>] = []
+        var cursor = text.startIndex
+        while let start = text.range(of: summaryStartMarker, range: cursor..<text.endIndex) {
+            guard let end = text.range(of: summaryEndMarker, range: start.upperBound..<text.endIndex),
+                  text.range(of: summaryEndMarker, range: cursor..<start.lowerBound) == nil,
+                  text.range(of: summaryStartMarker, range: start.upperBound..<end.lowerBound) == nil else {
+                throw NoteStoreError.invalidMarkdownStructure
+            }
+            ranges.append(start.lowerBound..<end.upperBound)
+            cursor = end.upperBound
+        }
+        guard text.range(of: summaryEndMarker, range: cursor..<text.endIndex) == nil else {
+            throw NoteStoreError.invalidMarkdownStructure
+        }
+        return ranges
+    }
+
+    private static func parseSummaries(in body: String, fallbackSummarizer: String?) -> [SummaryVersion] {
+        guard let ranges = try? summaryRanges(in: body), !ranges.isEmpty else {
+            guard let range = sectionRange(in: body, heading: "## 요약") else { return [] }
+            let content = body[range].trimmingCharacters(in: .whitespacesAndNewlines)
+            return content.isEmpty ? [] : [SummaryVersion(
+                createdAt: nil, summarizer: fallbackSummarizer, promptName: nil, markdown: content
+            )]
+        }
+        return ranges.compactMap { range in
+            let content = summaryContent(body[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { return nil }
+            guard let header = versionHeader(in: content) else {
+                return SummaryVersion(createdAt: nil, summarizer: fallbackSummarizer, promptName: nil, markdown: content)
+            }
+            let fields = header.dropFirst(4).dropLast(versionMarker.count + 1)
+                .split(separator: " | ", maxSplits: 2).map(String.init)
+            return SummaryVersion(
+                createdAt: fields.first.flatMap(parseISO8601Date),
+                summarizer: fields.count > 1 ? fields[1] : nil,
+                promptName: fields.count > 2 ? fields[2] : nil,
+                markdown: content.dropFirst(header.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
     }
 
     static func splitFrontmatter(_ markdown: String) -> ([String: String], String) {

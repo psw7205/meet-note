@@ -148,6 +148,58 @@ struct MarkdownNoteStoreTests {
         #expect(!FileManager.default.fileExists(atPath: note.fileURL.path))
     }
 
+    @Test func repeatedSummariesSurviveReloadAndKeepLegacyMetadata() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("meeting.md")
+        let tail = "## 개인 메모\n보존\n\n## 전사 원문\n[00:00] You: 발언\n"
+        let original = "---\nsummarizer: agy\n---\n# 회의\n## 요약\n최초 기록\n\n" + tail
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let store = MarkdownNoteStore()
+        let legacy = try #require(try await store.loadAll(in: dir).first)
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+        let body = "## 결정\n- 일정 확정\n\n### 할 일\n- [ ] 공유"
+        let first = try await store.addSummary(of: legacy, summary: body, summarizer: "codex", promptName: "팀 | 개발")
+        let second = try await store.addSummary(of: first, summary: body, summarizer: "claude", promptName: "기본")
+        _ = try await store.updateTitle(of: second, to: "변경")
+
+        let loaded = try await MarkdownNoteStore().loadAll(in: dir)
+        #expect(loaded.count == 1)
+        let note = try #require(loaded.first)
+        #expect(note.summaries.map(\.markdown) == [body, body, "최초 기록"])
+        #expect(note.summaries.map(\.summarizer) == ["claude", "codex", "agy"])
+        #expect(note.summaries.map(\.promptName) == ["기본", "팀 | 개발", nil])
+        #expect(note.summaries.compactMap(\.createdAt).count == 2)
+        #expect(note.summaries.last?.createdAt == nil)
+        #expect(note.rawMarkdown.hasSuffix(tail))
+        #expect(await store.search(loaded, query: "최초 기록") == loaded)
+        let serialized = MarkdownCodec.serialize(note: note)
+        #expect(MarkdownCodec.parse(markdown: serialized, fileURL: file, fallbackDate: .now).summaries == note.summaries)
+
+        let edited = note.rawMarkdown.replacingOccurrences(of: "최초 기록", with: "외부 수정")
+        try edited.write(to: file, atomically: true, encoding: .utf8)
+        await #expect(throws: NoteStoreError.contentChanged) {
+            try await store.addSummary(of: note, summary: "충돌", summarizer: "agy", promptName: "기본")
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == edited)
+    }
+
+    @Test func ambiguousTranscriptInSummaryLeavesMeetingUntouched() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("meeting.md")
+        let original = "# 회의\n## 요약\n작성 중인 내용\n## 전사 원문\n실제 발언\n"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let store = MarkdownNoteStore()
+        let note = try #require(try await store.loadAll(in: dir).first)
+        await #expect(throws: NoteStoreError.invalidMarkdownStructure) {
+            try await store.addSummary(
+                of: note, summary: "## 전사 원문\n다른 발언", summarizer: "custom", promptName: "기본"
+            )
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+    }
+
     @Test func searchMatchesAcrossTitleSummaryAndTranscriptCaseInsensitively() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -155,7 +207,7 @@ struct MarkdownNoteStoreTests {
         let store = MarkdownNoteStore()
         let n1 = try await store.createRecordingNote(in: dir, date: Date(), title: "아키텍처 리뷰", hexID: "1")
         let n2Base = try await store.createRecordingNote(in: dir, date: Date().addingTimeInterval(60), title: "주간 동기화", hexID: "2")
-        let n2 = try await store.updateSummary(of: n2Base, summary: "Kubernetes 업그레이드 확정", summarizer: "agy", status: .done)
+        let n2 = try await store.addSummary(of: n2Base, summary: "Kubernetes 업그레이드 확정", summarizer: "agy", promptName: "기본")
         let n3Base = try await store.createRecordingNote(in: dir, date: Date().addingTimeInterval(120), title: "1:1 미팅", hexID: "3")
         let n3 = try await store.updateTranscript(
             of: n3Base,

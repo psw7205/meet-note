@@ -93,10 +93,9 @@ struct PreparedNote: Sendable {
     let markdown: ReadingContent
     let transcript: ReadingContent
 
-    @concurrent static func prepare(_ note: MeetingNote, reusing previous: Self?) async -> Self {
-        let text = note.origin == .externalReadOnly ? note.rawMarkdown : note.summaryMarkdown
+    @concurrent static func prepare(_ note: MeetingNote, markdown: String, reusing previous: Self?) async -> Self {
         return Self(
-            markdown: .markdown(text, reusing: previous?.markdown),
+            markdown: .markdown(markdown, reusing: previous?.markdown),
             transcript: .savedTranscript(note, reusing: previous?.transcript)
         )
     }
