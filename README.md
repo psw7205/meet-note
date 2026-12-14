@@ -1,16 +1,73 @@
 # Note
 
-Note는 macOS에서 Hex로 회의를 녹음하고 전사와 요약을 Markdown으로 저장한다. 녹음하려면 Hex를 실행하고, 요약하려면 설정에서 사용할 CLI를 선택한다. 저장 위치와 프롬프트는 설정 창에서 관리한다.
+Note는 **회의마다 전사 원문과 요약을 Markdown 파일 하나에 저장하는 macOS 앱**입니다. [Hex](https://github.com/anomalyco/hex)가 녹음과 음성 인식을 담당합니다. Note에서는 실시간 전사를 읽고, 지난 회의를 검색하고, 원하는 CLI로 요약을 만들 수 있습니다.
 
-## 개발
+## 설치와 실행
 
-Xcode에서 `Note.xcodeproj`를 열고 `Note` 스킴을 실행한다. 앱은 macOS 15 이상을 지원하며 Xcode가 선택한 macOS SDK로 빌드한다. Debug와 Release의 번들 ID는 별도다. 일반 실행에서는 같은 설정과 회의 폴더를 사용한다.
+Note는 macOS 15 이상에서 실행됩니다. 소스 빌드에는 Xcode가 필요합니다. 터미널에서 저장소를 내려받아 로컬 실행용 앱을 빌드합니다.
 
-- `Sources/NoteApp`은 창, 메뉴 막대, 설정과 화면 상태를 관리한다.
-- `Sources/NoteCore`는 로컬 Swift 패키지다. 녹음, 요약, 파일 저장, 외부 CLI 실행을 담당한다.
-- `swift test`로 코어 테스트를 실행한다.
-- `xcodebuild test -project Note.xcodeproj -scheme Note -destination 'platform=macOS'`로 앱 단위 테스트와 UI 테스트를 실행한다. UI 테스트는 임시 회의록을 사용한다.
+```sh
+git clone https://github.com/psw7205/meet-note.git
+cd meet-note
+./scripts/bundle-app.sh
+open build/Note.app
+```
 
-## 로컬 빌드
+빌드 스크립트는 Release 앱의 SDK와 코드 서명을 확인한 뒤 `build/Note.app`을 교체합니다. 응용 프로그램 폴더에 설치하려면 녹음을 마치고 메뉴 막대에서 **Note 종료**를 선택한 다음 앱 번들 전체를 복사합니다.
 
-`./scripts/bundle-app.sh`는 Xcode의 Release 빌드에서 SDK와 서명을 검증하고 `build/Note.app`에 복사한다. 외부 CLI 실행을 위해 앱 샌드박스를 사용하지 않으며, 로컬 실행용 서명을 사용한다. 응용 프로그램 폴더에 설치할 때는 녹음을 마치고 앱을 종료한 뒤 번들 전체를 교체한다.
+## 첫 회의 기록하기
+
+> **녹음 전에 확인하세요.** 기본 설정에서는 녹음이 끝나면 Note가 요약을 위해 `agy`에 전사 원문을 전달합니다. CLI 설정에 따라 내용이 외부 서비스로 전송될 수 있습니다. 전사만 저장하려면 **설정 → AI 요약 → 녹음 종료 후 자동으로 요약 실행**을 끕니다.
+
+1. **Hex를 설치하고 실행합니다.** Apple Silicon Mac에서는 Homebrew로 설치할 수 있습니다.
+
+   ```sh
+   brew install --cask anomalyco/tap/hex
+   open -a Hex
+   ```
+
+2. Hex에서 **Meetings**를 켜고 오디오 입력과 전사 언어를 설정합니다. 마이크와 시스템 오디오를 녹음하려면 Hex가 요청하는 macOS 권한을 허용합니다.
+3. Note의 **설정 → 일반**에서 회의록 저장 폴더와 Hex 상태를 확인합니다. 연결되지 않으면 **상태 새로고침**을 누릅니다. 자동으로 찾지 못하면 `command -v hex`의 출력 경로를 **Hex 실행 파일 경로**에 입력하고 **적용**을 누릅니다.
+4. 자동 요약을 사용하려면 [AI 요약 설정](#ai-요약-설정)에 따라 CLI를 준비하고 **설정 → AI 요약**에서 기본 요약기를 선택합니다.
+5. 창이나 메뉴 막대에서 **녹음 시작**을 누릅니다. 회의가 끝나면 **녹음 중지**를 누르고 전사 저장이 끝날 때까지 기다립니다.
+
+## 회의록 찾기와 관리
+
+사이드바의 **모든 회의 검색**은 제목, 요약, 전사 원문을 검색합니다. 특정 회의에서 발언을 찾으려면 **전사 원문**을 선택한 뒤 `⌘F`를 누릅니다.
+
+| 단축키 | 동작 |
+| --- | --- |
+| `⇧⌘R` | 녹음 시작 또는 중지 |
+| `⌘F` | 현재 본문에서 찾기 |
+| `⌘G` / `⇧⌘G` | 다음 결과 / 이전 결과 |
+| `Esc` | 본문 검색창 닫기 |
+
+- **저장 위치** — 기본 폴더는 `~/Documents/MeetingNotes`입니다. 선택한 폴더 바로 아래의 `.md` 파일만 표시합니다. 앱에서 회의 제목을 바꿔도 파일 이름은 유지됩니다.
+- **외부 편집** — Note는 파일 머리말에 `hex_id`가 있거나 본문에 `## 전사 원문` 제목이 있으면 회의록으로 관리합니다. 그 외의 Markdown 파일은 읽기 전용으로 엽니다.
+- **녹음 복구** — 앱을 다시 열었을 때 미완료 녹음이 표시되면 상태에 따라 **녹음 이어보기**, **종료 및 저장**, **저장 재시도**를 선택합니다.
+
+## AI 요약 설정
+
+`agy`, `claude`, `codex` 중 사용할 CLI를 설치하고 터미널에서 인증을 마친 뒤 Note를 다시 엽니다. 자동 요약을 꺼도 저장된 회의에서 **요약 생성**이나 **다시 요약**을 선택할 수 있습니다. 요약에 실패하면 **요약 실패**를 펼쳐 원인을 확인하고 **재시도**를 누릅니다.
+
+**설정 → 프롬프트**에서 기본 프롬프트를 편집하거나 회의 유형별로 추가할 수 있습니다. 기본 프롬프트는 핵심 요약, 결정 사항, 액션 아이템을 한국어로 정리하도록 요청합니다.
+
+**Custom CLI**를 선택하면 Note가 명령 템플릿을 `/bin/zsh`로 실행합니다. `{prompt}`는 프롬프트, `{transcript_file}`은 임시 전사 파일 경로입니다. 전사 원문은 표준 입력으로도 전달되며 표준 출력이 요약 본문으로 저장됩니다. 앱 샌드박스가 꺼져 있으므로 신뢰하는 명령만 사용하세요.
+
+## 개발과 테스트
+
+`open Note.xcodeproj`로 프로젝트를 열고 `Note` 스킴을 실행합니다. Debug와 Release는 번들 ID가 다르지만 일반 실행 시 설정 파일(`~/.config/note/config.json`)과 회의록 폴더를 공유합니다.
+
+```sh
+# NoteCore 단위 테스트
+swift test
+
+# 앱 단위 테스트와 임시 회의록을 사용하는 UI 테스트
+xcodebuild test -project Note.xcodeproj -scheme Note -destination 'platform=macOS'
+```
+
+화면과 앱 상태는 [NoteApp](Sources/NoteApp/), 녹음·저장·요약 로직은 [NoteCore](Sources/NoteCore/)에 있습니다. 코드 작성과 기여 절차는 [기여 가이드](AGENTS.md)를 참고하세요.
+
+## 라이선스
+
+[MIT License](LICENSE) · Copyright (c) 2026 psw7205
