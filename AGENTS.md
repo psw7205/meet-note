@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-Note는 macOS 15 이상에서 Hex로 회의를 녹음하고 전사와 요약을 Markdown 파일로 저장하는 Swift 6 앱이다.
+Note는 macOS 27 이상에서 Hex로 회의를 녹음하고 전사와 요약을 Markdown 파일로 저장하는 Swift 6 앱이다.
 
 ## 프로젝트 구조
 
