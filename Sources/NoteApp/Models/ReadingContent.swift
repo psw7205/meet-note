@@ -16,10 +16,10 @@ enum ReadingContent: Equatable, Sendable {
     }
 
     private static func paragraphs(_ source: String, markdown: Bool, previous: ReadingContent?) -> [ReadingParagraph] {
-        var reusable: [String: [ReadingParagraph]] = [:]
+        var reusable: [String: ReadingParagraph] = [:]
         switch (markdown, previous) {
         case (true, .markdown(let rows)), (false, .plainText(let rows)):
-            reusable = Dictionary(grouping: rows.reversed(), by: \.source)
+            for row in rows { reusable[row.source] = row }
         default:
             break
         }
@@ -27,16 +27,9 @@ enum ReadingContent: Equatable, Sendable {
         for line in source.split(whereSeparator: \.isNewline) {
             if Task.isCancelled { return [] }
             let raw = String(line)
-            result.append(reusable[raw]?.popLast() ?? ReadingParagraph(source: raw, markdown: markdown))
+            result.append(reusable[raw] ?? ReadingParagraph(source: raw, markdown: markdown))
         }
         return result
-    }
-
-    func rowID(at index: Int) -> String {
-        switch self {
-        case .transcript(let rows): rows[index].id
-        case .markdown(let rows), .plainText(let rows): rows[index].id
-        }
     }
 
     var isTranscript: Bool {
@@ -54,8 +47,7 @@ enum ReadingContent: Equatable, Sendable {
     }
 }
 
-struct ReadingParagraph: Identifiable, Equatable, Sendable {
-    let id = UUID().uuidString
+struct ReadingParagraph: Equatable, Sendable {
     let source: String
     let text: AttributedString
     let isHeading: Bool
@@ -90,24 +82,53 @@ struct ReaderSearch: Equatable, Sendable {
 }
 
 struct PreparedNote: Sendable {
-    let markdown: ReadingContent
-    let transcript: ReadingContent
+    private let markdownSource: String
+    private let transcriptSource: String
+    private let markdown: ReadingContent
+    private let transcript: ReadingContent
+
+    func markdown(for source: String) -> ReadingContent? {
+        source == markdownSource ? markdown : nil
+    }
+
+    func transcript(for source: String) -> ReadingContent? {
+        source == transcriptSource ? transcript : nil
+    }
 
     @concurrent static func prepare(_ note: MeetingNote, markdown: String, reusing previous: Self?) async -> Self {
-        return Self(
-            markdown: .markdown(markdown, reusing: previous?.markdown),
-            transcript: .savedTranscript(note, reusing: previous?.transcript)
+        Self(
+            markdownSource: markdown,
+            transcriptSource: note.transcriptMarkdown,
+            markdown: previous?.markdown(for: markdown) ?? .markdown(markdown, reusing: previous?.markdown),
+            transcript: previous?.transcript(for: note.transcriptMarkdown) ?? .savedTranscript(note, reusing: previous?.transcript)
         )
     }
 }
 
 struct SearchResults: Sendable {
+    struct Match: Sendable, Equatable {
+        let segmentIndex: Int
+        let range: NSRange
+    }
+
     let search: ReaderSearch
-    let matches: [TranscriptMatch]
-    let byRow: [Int: [TranscriptMatch]]
+    let matches: [Match]
 
     @concurrent static func find(_ search: ReaderSearch) async -> Self {
         let matches = await search.content.matches(query: search.query)
-        return Self(search: search, matches: matches, byRow: Dictionary(grouping: matches, by: \.segmentIndex))
+        var locations: [Match] = []
+        locations.reserveCapacity(matches.count)
+        for match in matches {
+            if Task.isCancelled { break }
+            let range: NSRange
+            switch search.content {
+            case .transcript(let segments):
+                range = NSRange(match.range, in: segments[match.segmentIndex].text)
+            case .markdown(let rows), .plainText(let rows):
+                range = NSRange(match.range, in: String(rows[match.segmentIndex].text.characters))
+            }
+            locations.append(Match(segmentIndex: match.segmentIndex, range: range))
+        }
+        return Self(search: search, matches: locations)
     }
 }

@@ -8,7 +8,7 @@ struct NoteDetailView: View {
 
     private enum ReadingMode { case summary, transcript }
     @State private var section: ReadingMode
-    @State private var summaryIndex = 0
+    @State private var summaryNumber: Int
     @State private var prepared: PreparedNote?
     @State private var showErrorDetails = false
 
@@ -16,7 +16,9 @@ struct NoteDetailView: View {
         self.appState = appState
         self.note = note
         let showTranscript = note.summaryMarkdown.isEmpty && (!note.transcriptMarkdown.isEmpty || note.status == .recording)
-        _section = State(initialValue: showTranscript ? .transcript : .summary)
+        // Seed the selection once per meeting so reloads preserve the reader's choices.
+        section = showTranscript ? .transcript : .summary
+        summaryNumber = note.summaries.count
     }
 
     private var isSummarizing: Bool {
@@ -24,7 +26,8 @@ struct NoteDetailView: View {
     }
 
     private var selectedSummary: SummaryVersion? {
-        note.summaries.indices.contains(summaryIndex) ? note.summaries[summaryIndex] : note.summaries.first
+        guard summaryNumber > 0, summaryNumber <= note.summaries.count else { return note.summaries.first }
+        return note.summaries[note.summaries.count - summaryNumber]
     }
 
     private var canSummarize: Bool {
@@ -32,8 +35,11 @@ struct NoteDetailView: View {
             && appState.coordinator.phase.activeNoteID != note.id
     }
 
+    private var markdown: String {
+        note.origin == .externalReadOnly ? note.rawMarkdown : selectedSummary?.markdown ?? ""
+    }
+
     var body: some View {
-        let markdown = note.origin == .externalReadOnly ? note.rawMarkdown : selectedSummary?.markdown ?? ""
         VStack(spacing: 0) {
             NoteHeading(appState: appState, note: note)
                 .padding(.horizontal, 24)
@@ -43,8 +49,10 @@ struct NoteDetailView: View {
                 reader
             } else {
                 summaryStatus
-                if section == .summary && (note.summaries.count > 1 || selectedSummary?.createdAt != nil) {
-                    summaryHistory
+                if section == .summary, let selectedSummary, note.summaries.count > 1 || selectedSummary.createdAt != nil {
+                    SummaryHistory(
+                        summaries: note.summaries, selection: $summaryNumber, selectedLabel: selectedSummary.label
+                    )
                 }
                 if section == .summary && note.summaries.isEmpty {
                     if !isSummarizing && appState.summaries.summaryErrors[note.id] == nil {
@@ -65,7 +73,7 @@ struct NoteDetailView: View {
             }
         }
         .onChange(of: note.summaries.count) { previous, count in
-            summaryIndex = 0
+            summaryNumber = count
             if count > previous { section = .summary }
         }
         .task(id: [markdown, note.transcriptMarkdown]) {
@@ -105,50 +113,10 @@ struct NoteDetailView: View {
         }
     }
 
-    private var summaryHistory: some View {
-        HStack(spacing: 12) {
-            if note.summaries.count > 1 {
-                Menu {
-                    Picker("요약 기록", selection: $summaryIndex) {
-                        ForEach(note.summaries.indices, id: \.self) { index in
-                            let version = note.summaries[index]
-                            Text("\(versionTitle(index)) - \(version.label)").tag(index)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Label("요약 기록 (\(note.summaries.count))", systemImage: "clock.arrow.circlepath")
-                }
-                .fixedSize()
-                .accessibilityIdentifier("summary.history")
-                Text(versionTitle(summaryIndex)).fontWeight(.medium)
-            }
-            if let selectedSummary {
-                Text(selectedSummary.label)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help(selectedSummary.label)
-            }
-            Spacer()
-        }
-        .font(.subheadline)
-        .padding(.horizontal, 24)
-        .padding(.bottom, 8)
-    }
-
-    private func versionTitle(_ index: Int) -> String {
-        index == 0 ? "최신" : "버전 \(note.summaries.count - index)"
-    }
-
-    @ViewBuilder
     private var reader: some View {
-        if let prepared {
-            let showTranscript = note.origin == .managed && section == .transcript
-            MeetingReader(content: showTranscript ? prepared.transcript : prepared.markdown)
-        } else {
-            ProgressView("회의록을 불러오는 중…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        let showTranscript = note.origin == .managed && section == .transcript
+        let content = showTranscript ? prepared?.transcript(for: note.transcriptMarkdown) : prepared?.markdown(for: markdown)
+        return MeetingReader(content: content)
     }
 
     private var summaryMenu: some View {
@@ -208,6 +176,46 @@ struct NoteDetailView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 12)
         }
+    }
+}
+
+private struct SummaryHistory: View {
+    let summaries: [SummaryVersion]
+    @Binding var selection: Int
+    let selectedLabel: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if summaries.count > 1 {
+                Menu {
+                    Picker("요약 기록", selection: $selection) {
+                        // New versions are prepended, so numbering from the oldest keeps IDs stable.
+                        ForEach((1...summaries.count).reversed(), id: \.self) { number in
+                            let version = summaries[summaries.count - number]
+                            Text("\(versionTitle(number)) - \(version.label)").tag(number)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("요약 기록 (\(summaries.count))", systemImage: "clock.arrow.circlepath")
+                }
+                .fixedSize()
+                .accessibilityIdentifier("summary.history")
+                Text(versionTitle(selection)).fontWeight(.medium)
+            }
+            Text(selectedLabel)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(selectedLabel)
+            Spacer()
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 8)
+    }
+
+    private func versionTitle(_ number: Int) -> String {
+        number == summaries.count ? "최신" : "버전 \(number)"
     }
 }
 

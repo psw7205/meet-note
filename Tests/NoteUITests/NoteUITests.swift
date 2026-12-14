@@ -2,6 +2,11 @@ import XCTest
 
 final class NoteUITests: XCTestCase {
     @MainActor
+    private func bodyContains(_ text: String, in window: XCUIElement) -> XCUIElement {
+        window.textViews.matching(NSPredicate(format: "identifier == 'meeting.body' AND value CONTAINS %@", text)).firstMatch
+    }
+
+    @MainActor
     func testSummaryHistoryOpensLatestAndSwitchesVersions() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -31,13 +36,13 @@ final class NoteUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         let window = app.windows["main"]
-        XCTAssertTrue(window.staticTexts["최신 일정"].waitForExistence(timeout: 8))
-        XCTAssertFalse(window.staticTexts["이전 일정"].exists)
+        XCTAssertTrue(bodyContains("최신 일정", in: window).waitForExistence(timeout: 8))
+        XCTAssertFalse(bodyContains("이전 일정", in: window).exists)
         app.activate()
         window.menuButtons["summary.history"].click()
         app.menuItems["버전 1 - 기존 요약 / agy"].click()
-        XCTAssertTrue(window.staticTexts["이전 일정"].waitForExistence(timeout: 3))
-        XCTAssertFalse(window.staticTexts["최신 일정"].exists)
+        XCTAssertTrue(bodyContains("이전 일정", in: window).waitForExistence(timeout: 3))
+        XCTAssertFalse(bodyContains("최신 일정", in: window).exists)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
 
         let next = """
@@ -49,7 +54,7 @@ final class NoteUITests: XCTestCase {
         """
         try original.replacingOccurrences(of: "## 요약\n", with: "## 요약\n\(next)\n\n")
             .write(to: file, atomically: true, encoding: .utf8)
-        XCTAssertTrue(window.staticTexts["변경된 일정"].waitForExistence(timeout: 5))
+        XCTAssertTrue(bodyContains("변경된 일정", in: window).waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -66,7 +71,7 @@ final class NoteUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         let window = app.windows["main"]
-        XCTAssertTrue(window.staticTexts["207 일정"].waitForExistence(timeout: 8))
+        XCTAssertTrue(bodyContains("207 일정", in: window).waitForExistence(timeout: 8))
         app.activate()
         let search = window.searchFields.firstMatch
         let showSidebar = window.toolbars.buttons["사이드바 보기"]

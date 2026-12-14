@@ -37,24 +37,46 @@ struct NoteAppTests {
         #expect(await content.matches(query: "example.com").isEmpty)
     }
 
-    @Test func mixedTranscriptShowsAndSearchesUntimedLines() async {
+    @Test func switchingSummaryDoesNotExposeThePreviousBodyWhileLoading() async {
+        let note = MarkdownCodec.parse(
+            markdown: "# 회의\n## 요약\n최신 일정\n## 전사 원문\n전사 내용",
+            fileURL: URL(fileURLWithPath: "/history.md"), fallbackDate: .now
+        )
+        let latest = await PreparedNote.prepare(note, markdown: note.summaryMarkdown, reusing: nil)
+        #expect(latest.markdown(for: "이전 일정") == nil)
+        let previous = await PreparedNote.prepare(note, markdown: "이전 일정", reusing: latest)
+        #expect(previous.markdown(for: "이전 일정") == .markdown("이전 일정"))
+        #expect(previous.transcript(for: note.transcriptMarkdown) == .savedTranscript(note))
+    }
+
+    @Test func mixedTranscriptShowsAndSearchesUntimedLines() async throws {
         let note = MarkdownCodec.parse(
             markdown: "# 회의\n## 전사 원문\n[00:01] You: 첫 줄\n둘째 줄\n[00:02] Them: 셋째 줄",
             fileURL: URL(fileURLWithPath: "/mixed.md"), fallbackDate: .now
         )
-        let content = await PreparedNote.prepare(note, markdown: "", reusing: nil).transcript
+        let prepared = await PreparedNote.prepare(note, markdown: "", reusing: nil)
+        let content = try #require(prepared.transcript(for: note.transcriptMarkdown))
         let found = await SearchResults.find(ReaderSearch(content: content, query: "줄"))
         #expect(found.matches.map(\.segmentIndex) == [0, 1, 2])
-        #expect(found.byRow[1]?.count == 1)
+        #expect(found.matches.dropFirst().first?.range == NSRange(location: 3, length: 1))
         #expect(await content.matches(query: "둘째").count == 1)
     }
 
-    @Test func insertionKeepsDistinctParagraphAndSpeechTargets() {
+    @Test func insertionKeepsDistinctParagraphAndSpeechTargets() async {
+        let document = MeetingTextDocument()
+        let storage = NSTextStorage()
+        func targets(_ content: ReadingContent, query: String) async -> [NSRange] {
+            _ = document.update(storage, with: content)
+            let found = await SearchResults.find(ReaderSearch(content: content, query: query))
+            return found.matches.map { document.range(for: $0) }
+        }
+
         let old = ReadingContent.markdown("첫 줄\n반복\n반복")
         let new = ReadingContent.markdown("추가\n첫 줄\n반복\n반복", reusing: old)
-        #expect(old.rowID(at: 1) != old.rowID(at: 2))
-        #expect(new.rowID(at: 2) == old.rowID(at: 1))
-        #expect(new.rowID(at: 3) == old.rowID(at: 2))
+        let before = await targets(old, query: "반복")
+        let after = await targets(new, query: "반복")
+        #expect(before.map(\.location) == [4, 7])
+        #expect(after.map(\.location) == [7, 10])
 
         func transcript(_ lines: String) -> ReadingContent {
             .savedTranscript(MarkdownCodec.parse(
@@ -62,9 +84,12 @@ struct NoteAppTests {
             ))
         }
         let first = transcript("[00:05] You: 이전\n[00:05] You: 다음")
-        let revised = transcript("[00:01] Them: 새 발언\n[00:05] You: 수정\n[00:05] You: 다음")
-        #expect(first.rowID(at: 0) != first.rowID(at: 1))
-        #expect(first.rowID(at: 0) == revised.rowID(at: 1))
+        let revised = transcript("[00:01] Them: 추가\n[00:05] You: 수정\n[00:05] You: 다음")
+        let original = await targets(first, query: "다음")
+        let updated = await targets(revised, query: "다음")
+        #expect(original.count == 1 && updated.count == 1)
+        #expect(original != updated)
+        #expect(updated.map { (storage.string as NSString).substring(with: $0) } == ["다음"])
     }
 
     @Test func promptEditsPersistLastValueAndIgnoreDeletedPreset() async throws {

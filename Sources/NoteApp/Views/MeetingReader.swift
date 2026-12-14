@@ -2,33 +2,30 @@ import NoteCore
 import SwiftUI
 
 struct MeetingReader: View {
-    let content: ReadingContent
+    let content: ReadingContent?
     var live: RecordingCoordinator?
     @State private var focusRequest = 0
     @State private var query = ""
     @State private var matchIndex = 0
+    @State private var jumpRequest = 0
     @State private var results: SearchResults?
 
     var body: some View {
-        let search = ReaderSearch(content: content, query: query)
+        let search = query.isEmpty ? nil : content.map { ReaderSearch(content: $0, query: query) }
         let active = results?.search == search ? results : nil
         let matches = active?.matches ?? []
         let index = min(matchIndex, max(0, matches.count - 1))
         let current = matches.isEmpty ? nil : matches[index]
-        let byRow = active?.byRow ?? [:]
 
         VStack(spacing: 0) {
             if focusRequest > 0 {
                 InlineSearchBar(
-                    query: Binding(get: { query }, set: { value in
-                        matchIndex = 0
-                        query = value
-                    }),
+                    query: $query,
                     matchCount: matches.count, currentIndex: index,
                     focusRequest: focusRequest,
                     onStep: { delta in
                         guard !matches.isEmpty else { return }
-                        matchIndex = (index + delta + matches.count) % matches.count
+                        jump(to: (index + delta + matches.count) % matches.count)
                     },
                     onClose: {
                         query = ""
@@ -36,43 +33,12 @@ struct MeetingReader: View {
                     }
                 )
             }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        switch content {
-                        case .transcript(let segments):
-                            ForEach(segments.enumerated(), id: \.element.id) { row, segment in
-                                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                    Text(MarkdownCodec.formatTimestamp(offsetMs: segment.offsetMs))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 68, alignment: .leading)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(segment.speaker)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                        Text(highlight(AttributedString(segment.text), matches: byRow[row], current: current))
-                                            .lineSpacing(4)
-                                    }
-                                }
-                                .id(segment.id)
-                            }
-                        case .markdown(let paragraphs), .plainText(let paragraphs):
-                            ForEach(paragraphs.enumerated(), id: \.element.id) { row, paragraph in
-                                Text(highlight(paragraph.text, matches: byRow[row], current: current))
-                                    .font(paragraph.isHeading ? .title3.weight(.semibold) : .body)
-                                    .lineSpacing(4)
-                                    .padding(.top, paragraph.isHeading && row != 0 ? 10 : 0)
-                                    .id(paragraph.id)
-                            }
-                        }
-                        Color.clear.frame(height: 1).id("end")
-                    }
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            if let content {
+                SelectableMeetingText(
+                    content: content, results: active, current: current,
+                    jumpRequest: jumpRequest, live: live, followsEnd: live?.isAutoScrollPaused == false
+                )
+                .id(content.isTranscript)
                 .overlay {
                     if case .transcript(let segments) = content, segments.isEmpty {
                         ContentUnavailableView("대화를 기다리는 중", systemImage: "waveform")
@@ -81,45 +47,25 @@ struct MeetingReader: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if let live, live.isAutoScrollPaused {
-                        let count = live.unreadNewSegmentCount
-                        Button(count > 0 ? "최신으로 (+\(count))" : "최신으로", systemImage: "arrow.down") {
-                            live.resumeAutoScroll()
-                            proxy.scrollTo("end", anchor: .bottom)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .padding()
-                    }
+                    if let live { ResumeAutoScrollButton(live: live) }
                 }
-                .defaultScrollAnchor(live == nil ? nil : .bottom, for: .initialOffset)
-                .defaultScrollAnchor(live?.isAutoScrollPaused == false ? .bottom : nil, for: .sizeChanges)
-                .onScrollPhaseChange { previous, phase, context in
-                    guard let live else { return }
-                    if phase == .interacting {
-                        live.pauseAutoScroll()
-                    } else if phase == .idle && (previous == .decelerating || previous == .interacting) {
-                        let geometry = context.geometry
-                        if geometry.contentSize.height - geometry.visibleRect.maxY <= 60 {
-                            live.resumeAutoScroll()
-                        }
-                    }
-                }
-                .onChange(of: current, initial: true) { _, _ in
-                    if let current {
-                        live?.pauseAutoScroll()
-                        proxy.scrollTo(content.rowID(at: current.segmentIndex), anchor: .center)
-                    }
-                }
-                .id(content.isTranscript)
+            } else {
+                ProgressView("회의록을 불러오는 중…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: search) {
-            guard !search.query.isEmpty else {
-                results = nil
+            guard let search else {
+                if results != nil { results = nil }
                 return
             }
             let found = await SearchResults.find(search)
             guard !Task.isCancelled else { return }
+            // A new transcript snapshot refreshes highlights without moving the reader.
+            let refreshing = live != nil && results?.search.query == search.query && results?.matches.isEmpty == false
+            if !refreshing && !found.matches.isEmpty {
+                jump(to: 0)
+            }
             results = found
         }
         .focusedSceneValue(\.findInMeeting, $focusRequest)
@@ -129,20 +75,26 @@ struct MeetingReader: View {
                     .help("본문에서 찾기 (⌘F)")
             }
         }
-        .onChange(of: content.isTranscript) { _, _ in matchIndex = 0 }
     }
 
-    private func highlight(_ source: AttributedString, matches: [TranscriptMatch]?, current: TranscriptMatch?) -> AttributedString {
-        guard let matches else { return source }
-        var text = source
-        for match in matches {
-            if let range = Range(match.range, in: text) {
-                text[range].backgroundColor = Color.yellow.opacity(match.id == current?.id ? 0.75 : 0.25)
-                if match.id == current?.id {
-                    text[range].foregroundColor = .black
-                }
+    private func jump(to index: Int) {
+        matchIndex = index
+        jumpRequest += 1
+        live?.pauseAutoScroll()
+    }
+}
+
+private struct ResumeAutoScrollButton: View {
+    let live: RecordingCoordinator
+
+    var body: some View {
+        if live.isAutoScrollPaused {
+            let count = live.unreadNewSegmentCount
+            Button(count > 0 ? "최신으로 (+\(count))" : "최신으로", systemImage: "arrow.down") {
+                live.resumeAutoScroll()
             }
+            .buttonStyle(.borderedProminent)
+            .padding()
         }
-        return text
     }
 }
