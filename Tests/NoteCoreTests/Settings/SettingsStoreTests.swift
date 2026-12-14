@@ -3,6 +3,15 @@ import NoteCore
 import Testing
 
 struct SettingsStoreTests {
+    @Test func legacyAgyTemplateUsesTheCurrentDefaultWhenLoaded() throws {
+        var settings = AppSettings.default
+        settings.customCommandTemplate = #"agy -p --disable-slash-commands "{prompt}""#
+        let data = try JSONEncoder().encode(settings)
+        let updated = try JSONDecoder().decode(AppSettings.self, from: data)
+        #expect(updated.customCommandTemplate != settings.customCommandTemplate)
+        #expect(updated.customCommandTemplate == AppSettings.default.customCommandTemplate)
+    }
+
     @Test func partialSettingsPreserveOptOutAndInvalidFilesAreNotTreatedAsFirstLaunch() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

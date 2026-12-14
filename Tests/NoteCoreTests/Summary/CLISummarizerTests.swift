@@ -29,13 +29,37 @@ struct CLISummarizerTests {
 
         #expect(summary == "### 핵심 요약\n- 테스트 통과")
         let recorded = try #require(capture.last)
-        #expect(recorded.arguments.contains("-p"))
-        #expect(recorded.arguments.contains("--disable-slash-commands"))
-        #expect(!recorded.arguments.joined(separator: " ").contains("배포 일정을 확인합시다."))
-        #expect(recorded.stdin == Data(transcript.utf8))
+        #expect(recorded.arguments == ["--disable-slash-commands"])
+        let stdinText = try #require(recorded.stdin.flatMap { String(data: $0, encoding: .utf8) })
+        #expect(stdinText.hasPrefix("회의록을 요약해줘"))
+        #expect(stdinText.hasSuffix(transcript))
         let cwd = try #require(recorded.workingDirectory)
         #expect(cwd.lastPathComponent.hasPrefix("note-summary-"))
         #expect(!FileManager.default.fileExists(atPath: cwd.path))
+    }
+
+    @Test func claudePresetSeparatesPromptFromEmptyToolList() async throws {
+        let capture = InvocationCapture()
+        let runner = RecordingCommandRunner(capture: capture) {
+            CommandResult(exitCode: 0, stdout: "요약", stderr: "")
+        }
+        let summarizer = CLISummarizer(
+            runner: runner,
+            executableResolver: { name in
+                name == "claude" ? URL(fileURLWithPath: "/usr/local/bin/claude") : nil
+            }
+        )
+        let transcript = "[00:00] You: 다음 주에 배포합니다."
+        _ = try await summarizer.summarize(
+            SummaryRequest(transcriptText: transcript, preset: .claude, prompt: "핵심만 정리")
+        )
+
+        let recorded = try #require(capture.last)
+        #expect(recorded.arguments.dropLast() == ["-p", "--tools", "", "--"])
+        let prompt = try #require(recorded.arguments.last)
+        #expect(prompt.hasPrefix("핵심만 정리"))
+        #expect(!prompt.contains(transcript))
+        #expect(recorded.stdin == Data(transcript.utf8))
     }
 
     @Test func largeTranscriptOver200KBPassesViaStdinWithoutArgMaxFailure() async throws {

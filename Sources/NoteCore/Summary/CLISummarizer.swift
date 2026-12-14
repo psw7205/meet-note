@@ -47,19 +47,24 @@ public final class CLISummarizer: Summarizer {
 
         let timeout = Duration.seconds(max(1, request.timeoutSeconds))
         let baseEnv = environmentProvider()
-        let stdinData = Data(request.transcriptText.utf8)
 
         let result: CommandResult
         do {
             switch request.preset {
-            case .agy:
-                guard let bin = executableResolver("agy") else {
-                    throw SummaryError.cliNotFound("agy")
+            case .agy, .codex:
+                let name = request.preset.rawValue
+                guard let bin = executableResolver(name) else {
+                    throw SummaryError.cliNotFound(name)
                 }
+                // agy ignores stdin if a prompt is supplied via -p.
+                let arguments = request.preset == .agy
+                    ? ["--disable-slash-commands"]
+                    : ["exec", "--skip-git-repo-check", "-"]
+                let combinedStdin = Data("\(Self.stdinPrompt(request.prompt))\n\n---\n\n\(request.transcriptText)".utf8)
                 result = try await runner.run(
                     executable: bin,
-                    arguments: ["-p", "--disable-slash-commands", Self.stdinPrompt(request.prompt)],
-                    stdin: stdinData,
+                    arguments: arguments,
+                    stdin: combinedStdin,
                     workingDirectory: tempDir,
                     environment: baseEnv,
                     timeout: timeout
@@ -71,22 +76,8 @@ public final class CLISummarizer: Summarizer {
                 }
                 result = try await runner.run(
                     executable: bin,
-                    arguments: ["-p", "--tools", "", Self.stdinPrompt(request.prompt)],
-                    stdin: stdinData,
-                    workingDirectory: tempDir,
-                    environment: baseEnv,
-                    timeout: timeout
-                )
-
-            case .codex:
-                guard let bin = executableResolver("codex") else {
-                    throw SummaryError.cliNotFound("codex")
-                }
-                let combinedStdin = Data("\(Self.stdinPrompt(request.prompt))\n\n---\n\n\(request.transcriptText)".utf8)
-                result = try await runner.run(
-                    executable: bin,
-                    arguments: ["exec", "--skip-git-repo-check", "-"],
-                    stdin: combinedStdin,
+                    arguments: ["-p", "--tools", "", "--", Self.stdinPrompt(request.prompt)],
+                    stdin: Data(request.transcriptText.utf8),
                     workingDirectory: tempDir,
                     environment: baseEnv,
                     timeout: timeout
@@ -98,6 +89,7 @@ public final class CLISummarizer: Summarizer {
                     throw SummaryError.cliNotFound("custom")
                 }
                 let transcriptFile = tempDir.appendingPathComponent("transcript.txt")
+                let stdinData = Data(request.transcriptText.utf8)
                 try stdinData.write(to: transcriptFile, options: [.atomic])
 
                 // Bind template placeholders through environment variables to avoid shell-injection from prompt text.

@@ -68,7 +68,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         selectedPreset = preset ?? defaults.selectedPreset
         let auto = try values.decodeIfPresent(Bool.self, forKey: .autoSummarizeAfterRecording)
         autoSummarizeAfterRecording = preset != nil && auto == true
-        customCommandTemplate = try values.decodeIfPresent(String.self, forKey: .customCommandTemplate) ?? ""
+        let template = try values.decodeIfPresent(String.self, forKey: .customCommandTemplate) ?? ""
+        customCommandTemplate = template == #"agy -p --disable-slash-commands "{prompt}""#
+            ? defaults.customCommandTemplate : template
         promptPresets = try values.decodeIfPresent([PromptPreset].self, forKey: .promptPresets) ?? []
         if promptPresets.isEmpty { promptPresets = defaults.promptPresets }
         let active = try values.decodeIfPresent(String.self, forKey: .activePromptPresetID)
@@ -112,7 +114,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         return AppSettings(
             notesDirectoryPath: "\(home)/Documents/MeetingNotes",
             selectedPreset: .agy,
-            customCommandTemplate: "agy -p --disable-slash-commands \"{prompt}\"",
+            customCommandTemplate: #"{ printf '%s\n\n' "{prompt}"; cat; } | agy --disable-slash-commands"#,
             promptPresets: [defaultPromptPreset],
             activePromptPresetID: defaultPromptPreset.id,
             autoSummarizeAfterRecording: true,
