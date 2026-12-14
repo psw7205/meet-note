@@ -24,6 +24,59 @@ struct NoteAppTests {
         #expect(await content.matches(query: "example.com").isEmpty)
     }
 
+    @Test func mixedTranscriptShowsAndSearchesUntimedLines() async {
+        let note = MarkdownCodec.parse(
+            markdown: "# 회의\n## 전사 원문\n[00:01] You: 첫 줄\n둘째 줄\n[00:02] Them: 셋째 줄",
+            fileURL: URL(fileURLWithPath: "/mixed.md"), fallbackDate: .now
+        )
+        let content = await PreparedNote.prepare(note, reusing: nil).transcript
+        let found = await SearchResults.find(ReaderSearch(content: content, query: "줄"))
+        #expect(found.matches.map(\.segmentIndex) == [0, 1, 2])
+        #expect(found.byRow[1]?.count == 1)
+        #expect(await content.matches(query: "둘째").count == 1)
+    }
+
+    @Test func insertionKeepsDistinctParagraphAndSpeechTargets() {
+        let old = ReadingContent.markdown("첫 줄\n반복\n반복")
+        let new = ReadingContent.markdown("추가\n첫 줄\n반복\n반복", reusing: old)
+        #expect(old.rowID(at: 1) != old.rowID(at: 2))
+        #expect(new.rowID(at: 2) == old.rowID(at: 1))
+        #expect(new.rowID(at: 3) == old.rowID(at: 2))
+
+        func transcript(_ lines: String) -> ReadingContent {
+            .savedTranscript(MarkdownCodec.parse(
+                markdown: "## 전사 원문\n" + lines, fileURL: URL(fileURLWithPath: "/meeting.md"), fallbackDate: .now
+            ))
+        }
+        let first = transcript("[00:05] You: 이전\n[00:05] You: 다음")
+        let revised = transcript("[00:01] Them: 새 발언\n[00:05] You: 수정\n[00:05] You: 다음")
+        #expect(first.rowID(at: 0) != first.rowID(at: 1))
+        #expect(first.rowID(at: 0) == revised.rowID(at: 1))
+    }
+
+    @Test func promptEditsPersistLastValueAndIgnoreDeletedPreset() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appendingPathComponent("config.json")
+        let store = SettingsStore(configURL: configURL)
+        let state = AppState(settingsStore: store)
+        var draft = state.settings
+        let oldID = draft.activePromptPresetID
+        let preset = PromptPreset(name: "새 프롬프트", body: "원본")
+        draft.promptPresets = [preset]
+        draft.activePromptPresetID = preset.id
+        draft[promptBody: oldID] = "이전 입력"
+        #expect(draft.activePromptPreset.body == "원본")
+        for text in ["첫", "중간", "마지막 입력"] {
+            draft[promptBody: preset.id] = text
+            state.saveSettings(draft)
+        }
+        #expect(state.settings.activePromptPreset.body == "마지막 입력")
+        #expect(!FileManager.default.fileExists(atPath: configURL.path))
+        await state.pendingSettingsSave?.value
+        #expect(try await store.load() == draft)
+    }
+
     @Test func searchesPlainTranscriptWithoutSpeakerLabels() async {
         let note = MarkdownCodec.parse(
             markdown: "# 회의\n## 전사 원문\n이전 발언\n배포는 목요일입니다.",

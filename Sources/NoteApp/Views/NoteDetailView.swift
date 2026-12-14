@@ -8,6 +8,7 @@ struct NoteDetailView: View {
 
     private enum ReadingMode { case summary, transcript }
     @State private var section: ReadingMode
+    @State private var prepared: PreparedNote?
     @State private var showErrorDetails = false
 
     init(appState: AppState, note: MeetingNote) {
@@ -33,7 +34,7 @@ struct NoteDetailView: View {
                 .padding(.vertical, 18)
 
             if note.origin == .externalReadOnly {
-                MeetingReader(content: .markdown(note.rawMarkdown))
+                reader
             } else {
                 summaryStatus
                 if section == .summary && note.summaryMarkdown.isEmpty {
@@ -50,9 +51,14 @@ struct NoteDetailView: View {
                         Spacer()
                     }
                 } else {
-                    MeetingReader(content: section == .summary ? .markdown(note.summaryMarkdown) : .savedTranscript(note))
+                    reader
                 }
             }
+        }
+        .task(id: note.rawMarkdown) {
+            let content = await PreparedNote.prepare(note, reusing: prepared)
+            guard !Task.isCancelled else { return }
+            prepared = content
         }
         .navigationTitle(note.origin == .managed ? "회의록" : "읽기 전용")
         .toolbar {
@@ -84,6 +90,17 @@ struct NoteDetailView: View {
                 .menuIndicator(.hidden)
                 .help("더보기")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var reader: some View {
+        if let prepared {
+            let showTranscript = note.origin == .managed && section == .transcript
+            MeetingReader(content: showTranscript ? prepared.transcript : prepared.markdown)
+        } else {
+            ProgressView("회의록을 불러오는 중…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

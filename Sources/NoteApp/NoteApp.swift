@@ -3,6 +3,17 @@ import NoteCore
 import SwiftUI
 
 final class NoteAppDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: AppState?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let save = appState?.pendingSettingsSave else { return .terminateNow }
+        Task {
+            await save.value
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -18,6 +29,7 @@ struct NoteApp: App {
             MainWindowView(appState: appState)
                 .frame(minHeight: 520)
                 .task {
+                    appDelegate.appState = appState
                     await appState.bootstrap()
                 }
         }

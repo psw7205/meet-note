@@ -6,15 +6,37 @@ enum ReadingContent: Equatable, Sendable {
     case markdown([ReadingParagraph])
     case plainText([ReadingParagraph])
 
-    static func markdown(_ text: String) -> Self {
-        .markdown(text.split(whereSeparator: \.isNewline).map { ReadingParagraph(markdown: String($0)) })
+    static func markdown(_ text: String, reusing previous: ReadingContent? = nil) -> Self {
+        .markdown(paragraphs(text, markdown: true, previous: previous))
     }
 
-    static func savedTranscript(_ note: MeetingNote) -> Self {
-        guard note.segments.isEmpty else { return .transcript(note.segments) }
-        return .plainText(note.transcriptMarkdown.split(whereSeparator: \.isNewline).map {
-            ReadingParagraph(text: AttributedString(String($0)))
-        })
+    static func savedTranscript(_ note: MeetingNote, reusing previous: ReadingContent? = nil) -> Self {
+        if note.hasStructuredTranscript { return .transcript(note.segments) }
+        return .plainText(paragraphs(note.transcriptMarkdown, markdown: false, previous: previous))
+    }
+
+    private static func paragraphs(_ source: String, markdown: Bool, previous: ReadingContent?) -> [ReadingParagraph] {
+        var reusable: [String: [ReadingParagraph]] = [:]
+        switch (markdown, previous) {
+        case (true, .markdown(let rows)), (false, .plainText(let rows)):
+            reusable = Dictionary(grouping: rows.reversed(), by: \.source)
+        default:
+            break
+        }
+        var result: [ReadingParagraph] = []
+        for line in source.split(whereSeparator: \.isNewline) {
+            if Task.isCancelled { return [] }
+            let raw = String(line)
+            result.append(reusable[raw]?.popLast() ?? ReadingParagraph(source: raw, markdown: markdown))
+        }
+        return result
+    }
+
+    func rowID(at index: Int) -> String {
+        switch self {
+        case .transcript(let rows): rows[index].id
+        case .markdown(let rows), .plainText(let rows): rows[index].id
+        }
     }
 
     var isTranscript: Bool {
@@ -32,17 +54,20 @@ enum ReadingContent: Equatable, Sendable {
     }
 }
 
-struct ReadingParagraph: Equatable, Sendable {
+struct ReadingParagraph: Identifiable, Equatable, Sendable {
+    let id = UUID().uuidString
+    let source: String
     let text: AttributedString
     let isHeading: Bool
 
-    init(text: AttributedString) {
-        self.text = text
-        isHeading = false
-    }
-
-    init(markdown: String) {
-        var line = markdown
+    init(source: String, markdown: Bool) {
+        self.source = source
+        guard markdown else {
+            text = AttributedString(source)
+            isHeading = false
+            return
+        }
+        var line = source
         let hashes = line.prefix(while: { $0 == "#" }).count
         isHeading = (1...6).contains(hashes) && line.dropFirst(hashes).first == " "
         if isHeading {
@@ -62,4 +87,28 @@ struct ReadingParagraph: Equatable, Sendable {
 struct ReaderSearch: Equatable, Sendable {
     let content: ReadingContent
     let query: String
+}
+
+struct PreparedNote: Sendable {
+    let markdown: ReadingContent
+    let transcript: ReadingContent
+
+    @concurrent static func prepare(_ note: MeetingNote, reusing previous: Self?) async -> Self {
+        let text = note.origin == .externalReadOnly ? note.rawMarkdown : note.summaryMarkdown
+        return Self(
+            markdown: .markdown(text, reusing: previous?.markdown),
+            transcript: .savedTranscript(note, reusing: previous?.transcript)
+        )
+    }
+}
+
+struct SearchResults: Sendable {
+    let search: ReaderSearch
+    let matches: [TranscriptMatch]
+    let byRow: [Int: [TranscriptMatch]]
+
+    @concurrent static func find(_ search: ReaderSearch) async -> Self {
+        let matches = await search.content.matches(query: search.query)
+        return Self(search: search, matches: matches, byRow: Dictionary(grouping: matches, by: \.segmentIndex))
+    }
 }

@@ -22,6 +22,7 @@ final class AppState {
     private let summarizer = CLISummarizer()
     private var availablePresets = Set<SummarizerPresetID>()
     private var started = false
+    @ObservationIgnored private(set) var pendingSettingsSave: Task<Void, Never>?
 
     init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -53,11 +54,15 @@ final class AppState {
         }
         if environment["XCTestConfigurationFilePath"] != nil { return }
         #endif
-        settings = await settingsStore.load()
+        do {
+            settings = try await settingsStore.load()
+        } catch {
+            settings.autoSummarizeAfterRecording = false
+            library.errorMessage = "설정을 읽지 못해 자동 요약을 껐습니다. 설정을 변경하기 전에 config.json을 확인하세요."
+        }
         if settings.hexBinaryPathOverride != nil { configureHex() }
         await library.open(settings.notesDirectoryURL)
-        let status = await refreshHexStatus()
-        coordinator.checkRecoverableSession(notes: library.notes, hexStatus: status)
+        await refreshHexStatus()
         availablePresets = await Self.installedPresets(using: summarizer)
         ready = true
     }
@@ -78,18 +83,17 @@ final class AppState {
         connectLibrary()
     }
 
-    @discardableResult
-    func refreshHexStatus() async -> HexStatus? {
+    func refreshHexStatus() async {
         let client = hexClient
         do {
             let status = try await client.status()
-            guard client === hexClient else { return nil }
+            guard client === hexClient else { return }
             hexAvailability = status.daemonRunning ? .ready : .daemonStopped
-            return status
+            coordinator.checkRecoverableSession(notes: library.notes, hexStatus: status)
         } catch {
-            guard client === hexClient else { return nil }
+            guard client === hexClient else { return }
             hexAvailability = (error as? HexError) == .notInstalled ? .notInstalled : .daemonStopped
-            return nil
+            coordinator.checkRecoverableSession(notes: library.notes, hexStatus: nil)
         }
     }
 
@@ -136,22 +140,32 @@ final class AppState {
             && coordinator.recoverableSession?.note?.id != note.id
     }
 
-    func saveSettings(_ updated: AppSettings) async {
+    func saveSettings(_ updated: AppSettings) {
+        guard updated != settings else { return }
         let directoryChanged = updated.notesDirectoryPath != settings.notesDirectoryPath
         let hexChanged = updated.hexBinaryPathOverride != settings.hexBinaryPathOverride
+        let editingText = updated.promptPresets != settings.promptPresets
+            || updated.customCommandTemplate != settings.customCommandTemplate
+        let deferWrite = editingText && updated.autoSummarizeAfterRecording == settings.autoSummarizeAfterRecording
         settings = updated
+        pendingSettingsSave?.cancel()
+        pendingSettingsSave = Task {
+            if deferWrite { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            do {
+                try await settingsStore.save(updated)
+            } catch {
+                library.errorMessage = "설정 저장 실패: \(error.localizedDescription)"
+            }
+            if !Task.isCancelled { pendingSettingsSave = nil }
+        }
         if hexChanged { configureHex() }
-        do {
-            try await settingsStore.save(updated)
-        } catch {
-            library.errorMessage = "설정 저장 실패: \(error.localizedDescription)"
-        }
-        if directoryChanged && settings.notesDirectoryPath == updated.notesDirectoryPath {
-            await library.open(updated.notesDirectoryURL)
-        }
         if directoryChanged || hexChanged {
-            let status = await refreshHexStatus()
-            coordinator.checkRecoverableSession(notes: library.notes, hexStatus: status)
+            Task {
+                guard settings.notesDirectoryPath == updated.notesDirectoryPath else { return }
+                if directoryChanged { await library.open(updated.notesDirectoryURL) }
+                await refreshHexStatus()
+            }
         }
     }
 

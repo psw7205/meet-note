@@ -29,7 +29,7 @@ struct MainWindowView: View {
     @ViewBuilder
     private var detail: some View {
         if appState.isViewingLiveRecording {
-            MeetingReader(content: .transcript(appState.coordinator.liveSegments), live: appState.coordinator)
+            LiveMeetingReader(coordinator: appState.coordinator)
                 .navigationTitle("실시간 전사")
         } else if let note = appState.library.selectedNote {
             NoteDetailView(appState: appState, note: note)
@@ -42,6 +42,14 @@ struct MainWindowView: View {
         } else {
             ContentUnavailableView("회의를 선택하세요", systemImage: "doc.text")
         }
+    }
+}
+
+private struct LiveMeetingReader: View {
+    let coordinator: RecordingCoordinator
+
+    var body: some View {
+        MeetingReader(content: .transcript(coordinator.liveSegments), live: coordinator)
     }
 }
 

@@ -60,6 +60,24 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.summaryTimeoutSeconds = summaryTimeoutSeconds
     }
 
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Self.default
+        notesDirectoryPath = try values.decodeIfPresent(String.self, forKey: .notesDirectoryPath) ?? defaults.notesDirectoryPath
+        let preset = try values.decodeIfPresent(SummarizerPresetID.self, forKey: .selectedPreset)
+        selectedPreset = preset ?? defaults.selectedPreset
+        let auto = try values.decodeIfPresent(Bool.self, forKey: .autoSummarizeAfterRecording)
+        autoSummarizeAfterRecording = preset != nil && auto == true
+        customCommandTemplate = try values.decodeIfPresent(String.self, forKey: .customCommandTemplate) ?? ""
+        promptPresets = try values.decodeIfPresent([PromptPreset].self, forKey: .promptPresets) ?? []
+        if promptPresets.isEmpty { promptPresets = defaults.promptPresets }
+        let active = try values.decodeIfPresent(String.self, forKey: .activePromptPresetID)
+        activePromptPresetID = promptPresets.first { $0.id == active }?.id ?? promptPresets[0].id
+        hexBinaryPathOverride = try values.decodeIfPresent(String.self, forKey: .hexBinaryPathOverride)
+        summaryTimeoutSeconds = try values.decodeIfPresent(Int.self, forKey: .summaryTimeoutSeconds)
+            ?? defaults.summaryTimeoutSeconds
+    }
+
     public var notesDirectoryURL: URL {
         let expanded = (notesDirectoryPath as NSString).expandingTildeInPath
         return URL(fileURLWithPath: expanded, isDirectory: true)
@@ -116,13 +134,13 @@ public actor SettingsStore {
             .appendingPathComponent(".config/note/config.json")
     }
 
-    public func load() -> AppSettings {
-        guard let data = try? Data(contentsOf: configURL),
-              let decoded = try? JSONDecoder().decode(AppSettings.self, from: data)
-        else {
+    public func load() throws -> AppSettings {
+        do {
+            let data = try Data(contentsOf: configURL)
+            return try JSONDecoder().decode(AppSettings.self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
             return .default
         }
-        return decoded
     }
 
     public func save(_ settings: AppSettings) throws {

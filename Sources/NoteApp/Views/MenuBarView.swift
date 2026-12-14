@@ -27,7 +27,7 @@ struct MenuBarView: View {
             }
 
             Button("설정...") {
-                NSApp.activate(ignoringOtherApps: true)
+                NSApp.activate()
                 openSettings()
             }
 
@@ -41,6 +41,6 @@ struct MenuBarView: View {
 
     private func openMainWindow() {
         openWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 }

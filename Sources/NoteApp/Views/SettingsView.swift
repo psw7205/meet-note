@@ -25,9 +25,7 @@ struct SettingsView: View {
             hexBinaryPathInput = appState.settings.hexBinaryPathOverride ?? ""
         }
         .onChange(of: draft) { _, updated in
-            if appState.ready && updated != appState.settings {
-                Task { await appState.saveSettings(updated) }
-            }
+            if appState.ready { appState.saveSettings(updated) }
         }
     }
 
@@ -137,12 +135,13 @@ struct SettingsView: View {
                 .disabled(draft.promptPresets.count <= 1)
             }
 
-            if let idx = draft.promptPresets.firstIndex(where: { $0.id == draft.activePromptPresetID }) {
-                TextEditor(text: $draft.promptPresets[idx].body)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(minHeight: 150)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-            }
+            let id = draft.activePromptPresetID
+            TextEditor(text: $draft[promptBody: id])
+                .id(id)
+                .accessibilityLabel("프롬프트 내용")
+                .font(.system(.body, design: .monospaced))
+                .frame(minHeight: 150)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
 
             Divider()
 
@@ -202,6 +201,16 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             notesDirectoryInput = url.path
             draft.notesDirectoryPath = url.path
+        }
+    }
+}
+
+extension AppSettings {
+    subscript(promptBody id: String) -> String {
+        get { promptPresets.first { $0.id == id }?.body ?? "" }
+        set {
+            guard let index = promptPresets.firstIndex(where: { $0.id == id }) else { return }
+            promptPresets[index].body = newValue
         }
     }
 }

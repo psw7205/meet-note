@@ -7,15 +7,15 @@ struct MeetingReader: View {
     @State private var focusRequest = 0
     @State private var query = ""
     @State private var matchIndex = 0
-    @State private var matches: [TranscriptMatch] = []
-    @State private var searched: ReaderSearch?
+    @State private var results: SearchResults?
 
     var body: some View {
         let search = ReaderSearch(content: content, query: query)
-        let matches = searched == search ? self.matches : []
+        let active = results?.search == search ? results : nil
+        let matches = active?.matches ?? []
         let index = min(matchIndex, max(0, matches.count - 1))
         let current = matches.isEmpty ? nil : matches[index]
-        let byRow = Dictionary(grouping: matches, by: \.segmentIndex)
+        let byRow = active?.byRow ?? [:]
 
         VStack(spacing: 0) {
             if focusRequest > 0 {
@@ -41,8 +41,7 @@ struct MeetingReader: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         switch content {
                         case .transcript(let segments):
-                            ForEach(segments.indices, id: \.self) { row in
-                                let segment = segments[row]
+                            ForEach(segments.enumerated(), id: \.element.id) { row, segment in
                                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                                     Text(MarkdownCodec.formatTimestamp(offsetMs: segment.offsetMs))
                                         .font(.caption.monospacedDigit())
@@ -56,16 +55,15 @@ struct MeetingReader: View {
                                             .lineSpacing(4)
                                     }
                                 }
-                                .id(row)
+                                .id(segment.id)
                             }
                         case .markdown(let paragraphs), .plainText(let paragraphs):
-                            ForEach(paragraphs.indices, id: \.self) { row in
-                                let paragraph = paragraphs[row]
+                            ForEach(paragraphs.enumerated(), id: \.element.id) { row, paragraph in
                                 Text(highlight(paragraph.text, matches: byRow[row], current: current))
                                     .font(paragraph.isHeading ? .title3.weight(.semibold) : .body)
                                     .lineSpacing(4)
                                     .padding(.top, paragraph.isHeading && row != 0 ? 10 : 0)
-                                    .id(row)
+                                    .id(paragraph.id)
                             }
                         }
                         Color.clear.frame(height: 1).id("end")
@@ -109,17 +107,20 @@ struct MeetingReader: View {
                 .onChange(of: current, initial: true) { _, _ in
                     if let current {
                         live?.pauseAutoScroll()
-                        proxy.scrollTo(current.segmentIndex, anchor: .center)
+                        proxy.scrollTo(content.rowID(at: current.segmentIndex), anchor: .center)
                     }
                 }
                 .id(content.isTranscript)
             }
         }
         .task(id: search) {
-            let results = await content.matches(query: query)
+            guard !search.query.isEmpty else {
+                results = nil
+                return
+            }
+            let found = await SearchResults.find(search)
             guard !Task.isCancelled else { return }
-            self.matches = results
-            searched = search
+            results = found
         }
         .focusedSceneValue(\.findInMeeting, $focusRequest)
         .toolbar {
