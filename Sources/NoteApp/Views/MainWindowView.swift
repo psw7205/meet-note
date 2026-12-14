@@ -12,12 +12,14 @@ struct MainWindowView: View {
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationSplitViewColumnWidth(min: 550, ideal: 705)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     WindowNotices(appState: appState)
                 }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         RecordingButton(appState: appState)
+                            .labelStyle(.iconOnly)
                     }
                 }
         }
@@ -43,6 +45,24 @@ struct MainWindowView: View {
     }
 }
 
+extension RecordingPhase {
+    fileprivate var buttonTitle: String {
+        switch self {
+        case .idle: "녹음 시작"
+        case .starting: "녹음 준비 중"
+        case .recording: "녹음 중지"
+        case .stopping, .finalizing: "전사 저장 중"
+        }
+    }
+
+    var buttonHelp: String {
+        switch self {
+        case .idle, .recording: "\(buttonTitle) (⇧⌘R)"
+        case .starting, .stopping, .finalizing: buttonTitle
+        }
+    }
+}
+
 struct RecordingButton: View {
     let appState: AppState
     var beforeStart: (() -> Void)?
@@ -55,20 +75,17 @@ struct RecordingButton: View {
         } label: {
             switch phase {
             case .idle:
-                Label("녹음 시작", systemImage: "record.circle")
+                Label(phase.buttonTitle, systemImage: "record.circle")
             case .recording:
-                Label("녹음 중지", systemImage: "stop.circle.fill")
+                Label(phase.buttonTitle, systemImage: "stop.circle.fill")
                     .foregroundStyle(.red)
-            case .starting:
-                Label("녹음 준비 중", systemImage: "clock")
-            case .stopping, .finalizing:
-                Label("전사 저장 중", systemImage: "clock")
+            case .starting, .stopping, .finalizing:
+                Label(phase.buttonTitle, systemImage: "clock")
             }
         }
         .accessibilityIdentifier("recording.toggle")
-        .labelStyle(.titleAndIcon)
         .disabled(!appState.canToggleRecording)
-        .help(phase.isRecording ? "녹음 중지 (⇧⌘R)" : "녹음 시작 (⇧⌘R)")
+        .help(phase.buttonHelp)
     }
 }
 

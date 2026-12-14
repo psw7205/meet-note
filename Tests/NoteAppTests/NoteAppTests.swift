@@ -67,4 +67,56 @@ struct NoteAppTests {
         #expect(size.width <= 420)
         #expect(size.height <= 520)
     }
+
+    @Test func recordingButtonHelpShowsProgressDuringTransitions() {
+        let noteID = URL(fileURLWithPath: "/meeting.md")
+        let recording = RecordingPhase.recording(noteID: noteID, sessionID: "session")
+        #expect(RecordingPhase.idle.buttonHelp == "녹음 시작 (⇧⌘R)")
+        #expect(RecordingPhase.starting.buttonHelp == "녹음 준비 중")
+        #expect(recording.buttonHelp == "녹음 중지 (⇧⌘R)")
+        #expect(RecordingPhase.stopping(noteID: noteID).buttonHelp == "전사 저장 중")
+        #expect(RecordingPhase.finalizing(noteID: noteID).buttonHelp == "전사 저장 중")
+    }
+
+    @Test func reopeningSidebarKeepsDetailWithinWindow() async throws {
+        func findSplitView(in view: NSView) -> NSSplitView? {
+            if let split = view as? NSSplitView { return split }
+            return view.subviews.lazy.compactMap(findSplitView).first
+        }
+
+        let window = try #require(NSApp.windows.first { $0.identifier?.rawValue == "main" })
+        let content = try #require(window.contentView)
+        let split = try #require(findSplitView(in: content))
+        let controller = try #require(split.delegate as? NSSplitViewController)
+        let sidebar = try #require(controller.splitViewItems.first { $0.behavior == .sidebar })
+        let detail = try #require(split.arrangedSubviews.last)
+        let originalFrame = window.frame
+        let wasCollapsed = sidebar.isCollapsed
+        defer {
+            sidebar.isCollapsed = wasCollapsed
+            window.setFrame(originalFrame, display: true)
+        }
+
+        // SwiftUI updates the window minimum size as the sidebar finishes collapsing.
+        await NSAnimationContext.runAnimationGroup { _ in
+            sidebar.animator().isCollapsed = true
+        }
+        try #require(sidebar.isCollapsed)
+        window.setContentSize(NSSize(width: 980, height: 660))
+        window.layoutIfNeeded()
+        let width = split.bounds.width
+        try #require(width == 980)
+
+        var maximumWidth = detail.frame.width
+        let token = NotificationCenter.default.addObserver(of: detail, for: .frameDidChange) { _ in
+            maximumWidth = max(maximumWidth, detail.frame.width)
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        await NSAnimationContext.runAnimationGroup { _ in
+            sidebar.animator().isCollapsed = false
+        }
+        #expect(!sidebar.isCollapsed)
+        #expect(split.bounds.width == width)
+        #expect(maximumWidth <= width)
+    }
 }

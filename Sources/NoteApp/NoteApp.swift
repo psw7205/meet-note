@@ -16,7 +16,7 @@ struct NoteApp: App {
     var body: some Scene {
         Window("회의록", id: "main") {
             MainWindowView(appState: appState)
-                .frame(minWidth: 780, minHeight: 520)
+                .frame(minHeight: 520)
                 .task {
                     await appState.bootstrap()
                 }
