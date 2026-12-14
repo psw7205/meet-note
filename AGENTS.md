@@ -22,10 +22,14 @@ Debug와 Release는 일반 실행 시 설정과 회의 폴더를 공유한다. �
 
 ## 테스트
 
-- `swift test`로 `Tests/NoteCoreTests/`의 코어 테스트를 실행한다. Hex 응답 예시는 같은 디렉터리의 `Fixtures/`에 JSON으로 둔다.
-- `xcodebuild test -project Note.xcodeproj -scheme Note -destination 'platform=macOS'`로 `Tests/NoteAppTests/`와 `Tests/NoteUITests/`를 실행한다.
+변경과 관련된 검증만 실행한다. 기본 검증은 사용자의 Mac 화면과 입력을 방해하지 않아야 한다.
 
-코어와 앱 단위 테스트는 Swift Testing을 사용한다. 파일 이름은 `<Type>Tests.swift`로 짓고 `@Test func failedStopKeepsLiveSessionUntilRetry()`처럼 기대 동작을 명시한다. UI 테스트는 XCTest의 `test...` 메서드로 작성하고 `NOTE_TEST_DIRECTORY`에 임시 회의 폴더 경로를 지정한다. 커버리지 하한은 없다. 버그를 수정할 때는 해당 증상을 재현하는 회귀 테스트를 추가한다.
+- 문서만 바꾸면 현재 코드와 설정을 대조하고 `git diff --check`로 확인한다.
+- 코어는 `swift test`로 검증한다. 앱과 테스트의 컴파일만 확인할 때는 `xcodebuild build-for-testing -project Note.xcodeproj -scheme Note -destination 'platform=macOS'`를 사용한다.
+- 실제 창을 열거나 조작하는 테스트, 포커스를 바꾸거나 마우스와 키보드를 사용하는 자동화는 실행 전에 목적과 화면에 미칠 영향을 알리고 사용자 동의를 받는다. 동의한 범위에서 필요한 테스트만 실행한다.
+- `NoteAppTests`는 Note 앱을 실행하며 사이드바와 창 크기를 바꾸는 테스트를 포함한다. `NoteUITests`만 제외해도 화면에 영향을 줄 수 있다. 두 타깃을 모두 실행하는 `xcodebuild test -project Note.xcodeproj -scheme Note -destination 'platform=macOS'`는 전체 실행에 동의한 경우에만 사용한다.
+
+코어와 앱 단위 테스트는 Swift Testing을 사용한다. 파일 이름은 `<Type>Tests.swift`로 짓고 `@Test func failedStopKeepsLiveSessionUntilRetry()`처럼 기대 동작을 명시한다. Hex 응답 예시는 `Tests/NoteCoreTests/Fixtures/`에 JSON으로 둔다. UI 테스트는 XCTest의 `test...` 메서드로 작성하고 `NOTE_TEST_DIRECTORY`에 임시 회의 폴더 경로를 지정한다. 커버리지 하한은 없다. 버그를 수정할 때는 해당 증상을 재현하는 회귀 테스트를 추가한다.
 
 ## 커밋과 풀 리퀘스트
 
