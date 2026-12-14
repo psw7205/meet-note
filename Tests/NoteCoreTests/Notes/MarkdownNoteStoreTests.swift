@@ -50,6 +50,51 @@ struct MarkdownNoteStoreTests {
         #expect(reloadedFirst.contains("hex_id: hex-1"))
     }
 
+    @Test func remoteSnapshotCannotEraseHandwrittenTranscriptLines() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("mixed.md")
+        let original = "# 회의\n## 전사 원문\n[00:00] You: 발언\n직접 적은 발언"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let store = MarkdownNoteStore()
+        let note = try #require(try await store.loadAll(in: dir).first)
+        await #expect(throws: NoteStoreError.contentChanged) {
+            try await store.updateTranscript(of: note, segments: note.segments, durationText: nil, status: .transcribed)
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+    }
+
+    @Test func ignoresSymlinksAndRejectsReplacedFilesBeforeEditing() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("notes")
+        let store = MarkdownNoteStore()
+        let original = try await store.createRecordingNote(in: dir, date: .now, title: "회의", hexID: "id")
+        let loaded = try #require(try await store.loadAll(in: dir).first)
+        let outside = root.appendingPathComponent("outside.md")
+        let fm = FileManager.default
+        try fm.moveItem(at: original.fileURL, to: outside)
+        try fm.createSymbolicLink(at: original.fileURL, withDestinationURL: outside)
+        #expect(try await store.loadAll(in: dir).isEmpty)
+        await #expect(throws: NoteStoreError.readOnlyExternalNote) { try await store.updateTitle(of: loaded, to: "변경") }
+        #expect(try String(contentsOf: outside, encoding: .utf8) == original.rawMarkdown)
+    }
+
+    @Test func reloadDetectsSameLengthReplacementWithRestoredDateAndDeletion() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("item.md")
+        try "# One".write(to: file, atomically: true, encoding: .utf8)
+        let store = MarkdownNoteStore()
+        let first = try #require(try await store.loadAll(in: dir).first)
+        #expect(try await store.loadAll(in: dir) == [first])
+        try "# Two".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: first.date], ofItemAtPath: file.path)
+        #expect(try await store.loadAll(in: dir).first?.title == "Two")
+        try FileManager.default.removeItem(at: file)
+        #expect(try await store.loadAll(in: dir).isEmpty)
+    }
+
     @Test func loadAllScansOnlyTopLevelMarkdownFilesFlatlySortedByDateDescending() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

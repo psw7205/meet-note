@@ -1,11 +1,42 @@
 import Foundation
 
 public actor MarkdownNoteStore {
+    private struct FileVersion: Equatable {
+        let inode: ino_t
+        let modified: timespec
+        let changed: timespec
+        let size: off_t
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.inode == rhs.inode && lhs.size == rhs.size
+                && lhs.modified.tv_sec == rhs.modified.tv_sec && lhs.modified.tv_nsec == rhs.modified.tv_nsec
+                && lhs.changed.tv_sec == rhs.changed.tv_sec && lhs.changed.tv_nsec == rhs.changed.tv_nsec
+        }
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            inode = info.st_ino
+            modified = info.st_mtimespec
+            changed = info.st_ctimespec
+            size = info.st_size
+        }
+    }
+
+    private var cache: [URL: (version: FileVersion, note: MeetingNote)] = [:]
+
     public init() {}
 
     public func read(_ note: MeetingNote) throws -> MeetingNote {
-        let raw = try String(contentsOf: note.fileURL, encoding: .utf8)
+        let raw = try readMarkdown(at: note.fileURL)
         return MarkdownCodec.parse(markdown: raw, fileURL: note.fileURL, fallbackDate: note.date)
+    }
+
+    private func readMarkdown(at url: URL) throws -> String {
+        guard url.resolvingSymlinksInPath().path == url.path else {
+            throw NoteStoreError.readOnlyExternalNote
+        }
+        return try String(contentsOf: url, encoding: .utf8)
     }
 
     public func loadAll(in directory: URL) throws -> [MeetingNote] {
@@ -13,34 +44,37 @@ public actor MarkdownNoteStore {
         let fm = FileManager.default
         if !fm.fileExists(atPath: resolvedDir.path) {
             try fm.createDirectory(at: resolvedDir, withIntermediateDirectories: true)
+            cache.removeAll()
             return []
         }
 
-        let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
         let items: [URL]
         do {
             items = try fm.contentsOfDirectory(
                 at: resolvedDir,
-                includingPropertiesForKeys: keys,
+                includingPropertiesForKeys: [],
                 options: [.skipsHiddenFiles]
             )
         } catch {
             throw NoteStoreError.directoryUnavailable(error.localizedDescription)
         }
 
-        var notes: [MeetingNote] = []
-        for rawURL in items {
+        var next: [URL: (version: FileVersion, note: MeetingNote)] = [:]
+        for item in items where item.pathExtension.lowercased() == "md" {
             try Task.checkCancellation()
-            let url = rawURL.resolvingSymlinksInPath().standardizedFileURL
-            guard url.pathExtension.lowercased() == "md" else { continue }
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            guard values?.isRegularFile == true else { continue }
-            guard let raw = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            let fallbackDate = values?.contentModificationDate ?? Date()
-            notes.append(MarkdownCodec.parse(markdown: raw, fileURL: url, fallbackDate: fallbackDate))
+            guard let version = FileVersion(item) else { continue }
+            let url = item.standardizedFileURL
+            if let cached = cache[url], cached.version == version {
+                next[url] = cached
+                continue
+            }
+            guard let raw = try? readMarkdown(at: url) else { continue }
+            let modified = version.modified
+            let fallback = Date(timeIntervalSince1970: Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9)
+            next[url] = (version, MarkdownCodec.parse(markdown: raw, fileURL: url, fallbackDate: fallback))
         }
-
-        return notes.sorted { lhs, rhs in
+        cache = next
+        return next.values.map(\.note).sorted { lhs, rhs in
             if lhs.date != rhs.date {
                 return lhs.date > rhs.date
             }
@@ -61,8 +95,6 @@ public actor MarkdownNoteStore {
         }
 
         let fileURL = nextAvailableFileURL(in: resolvedDir, date: date, title: title)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
         let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? Self.defaultTitle(for: date)
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -115,10 +147,18 @@ public actor MarkdownNoteStore {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
-        let currentRaw = try String(contentsOf: note.fileURL, encoding: .utf8)
+        let currentRaw = try readMarkdown(at: note.fileURL)
         let updatedRaw = try SummarySectionUpdater.replaceTitle(in: currentRaw, newTitle: newTitle)
         try saveAtomic(updatedRaw, to: note.fileURL)
         return MarkdownCodec.parse(markdown: updatedRaw, fileURL: note.fileURL, fallbackDate: note.date)
+    }
+
+    func updateStatus(of note: MeetingNote, to status: NoteStatus, durationText: String? = nil) throws -> MeetingNote {
+        let current = try read(note)
+        guard note.origin == .managed, current.hexID == note.hexID else { throw NoteStoreError.contentChanged }
+        let updated = try SummarySectionUpdater.updateStatus(in: current.rawMarkdown, status: status, durationText: durationText)
+        try saveAtomic(updated, to: note.fileURL)
+        return MarkdownCodec.parse(markdown: updated, fileURL: note.fileURL, fallbackDate: note.date)
     }
 
     public func updateSummary(
@@ -130,9 +170,11 @@ public actor MarkdownNoteStore {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
-        let currentRaw = try String(contentsOf: note.fileURL, encoding: .utf8)
+        let current = try read(note)
+        guard current.hexID == note.hexID, current.summaryMarkdown == note.summaryMarkdown,
+              current.transcriptMarkdown == note.transcriptMarkdown else { throw NoteStoreError.contentChanged }
         let updatedRaw = try SummarySectionUpdater.replaceSummary(
-            in: currentRaw,
+            in: current.rawMarkdown,
             newSummary: summary,
             summarizer: summarizer,
             status: status
@@ -150,9 +192,16 @@ public actor MarkdownNoteStore {
         guard note.origin == .managed else {
             throw NoteStoreError.readOnlyExternalNote
         }
-        let currentRaw = try String(contentsOf: note.fileURL, encoding: .utf8)
+        let current = try read(note)
+        guard current.hexID == note.hexID, current.transcriptMarkdown == note.transcriptMarkdown else {
+            throw NoteStoreError.contentChanged
+        }
+        if !current.transcriptMarkdown.isEmpty, !current.hasStructuredTranscript,
+           !MarkdownCodec.formatSegments(segments).hasPrefix(current.transcriptMarkdown) {
+            throw NoteStoreError.contentChanged
+        }
         let updatedRaw = try SummarySectionUpdater.replaceTranscript(
-            in: currentRaw,
+            in: current.rawMarkdown,
             segments: segments,
             durationText: durationText,
             status: status
@@ -217,7 +266,8 @@ public actor MarkdownNoteStore {
 
         var candidate = directory.appendingPathComponent("\(baseName).md")
         var suffix = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        while FileManager.default.fileExists(atPath: candidate.path)
+            || (try? FileManager.default.destinationOfSymbolicLink(atPath: candidate.path)) != nil {
             candidate = directory.appendingPathComponent("\(baseName)-\(suffix).md")
             suffix += 1
         }

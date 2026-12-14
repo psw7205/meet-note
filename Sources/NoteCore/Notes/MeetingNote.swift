@@ -29,6 +29,9 @@ public struct TranscriptSegment: Identifiable, Equatable, Sendable {
 
 public struct MeetingNote: Identifiable, Equatable, Sendable {
     public var id: URL { fileURL }
+    public var hasStructuredTranscript: Bool {
+        !segments.isEmpty && segments.count == transcriptMarkdown.split(whereSeparator: \.isNewline).count
+    }
     public let fileURL: URL
     public let date: Date
     public let durationText: String?
@@ -71,10 +74,20 @@ public struct MeetingNote: Identifiable, Equatable, Sendable {
     }
 }
 
-public enum NoteStoreError: Error, Equatable, Sendable {
+public enum NoteStoreError: LocalizedError, Equatable, Sendable {
     case readOnlyExternalNote
+    case contentChanged
     case invalidMarkdownStructure
     case directoryUnavailable(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .readOnlyExternalNote: "읽기 전용 문서입니다."
+        case .contentChanged: "기존 내용을 덮어쓸 수 없습니다. 회의록 파일을 확인해 주세요."
+        case .invalidMarkdownStructure: "회의록의 Markdown 구조를 확인해 주세요."
+        case .directoryUnavailable(let message): message
+        }
+    }
 }
 
 extension MeetingNote {

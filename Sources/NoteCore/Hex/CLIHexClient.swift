@@ -37,7 +37,7 @@ public final class CLIHexClient: HexClient {
 
     public func startMeeting() async throws -> MeetingSession {
         let binary = try requireBinary()
-        let recordResult = try await runHex(binary, arguments: ["meetings", "record"], timeout: .seconds(20))
+        let recordResult = try await runHex(binary, arguments: ["meetings", "record", "--json"], timeout: .seconds(20))
         guard recordResult.exitCode == 0 else {
             let lower = recordResult.stderr.lowercased()
             if lower.contains("not running") || lower.contains("connection refused") || lower.contains("offline") {
@@ -46,22 +46,20 @@ public final class CLIHexClient: HexClient {
             throw HexError.commandFailed(code: recordResult.exitCode, stderr: recordResult.stderr)
         }
 
-        // Prefer meeting id returned in status --json; fall back to "latest" if omitted.
-        if let currentStatus = try? await status(), let activeID = currentStatus.meetingID, !activeID.isEmpty {
-            return MeetingSession(id: activeID, startedAt: Date())
+        if let id = Self.extractMeetingID(from: recordResult.stdout), MeetingSession.isValidID(id) {
+            return MeetingSession(id: id, startedAt: Date())
         }
-        if let parsedID = Self.extractMeetingID(from: recordResult.stdout), !parsedID.isEmpty {
-            return MeetingSession(id: parsedID, startedAt: Date())
+        if let current = try? await status(), current.daemonRunning, current.meetingState == .recording,
+           let id = current.meetingID, MeetingSession.isValidID(id) {
+            return MeetingSession(id: id, startedAt: Date())
         }
-        return MeetingSession(id: "latest", startedAt: Date())
+        throw HexError.invalidResponse("Recording started but the meeting ID is unavailable. Check Hex.")
     }
 
     public func stopMeeting(id: String) async throws {
+        guard MeetingSession.isValidID(id) else { throw HexError.invalidResponse("Missing meeting ID") }
         let binary = try requireBinary()
-        var args = ["meetings", "stop"]
-        if !id.isEmpty && id != "latest" {
-            args.append(contentsOf: ["--id", id])
-        }
+        let args = ["meetings", "stop", "--id", id]
         let result = try await runHex(binary, arguments: args, timeout: .seconds(20))
         guard result.exitCode == 0 else {
             if let current = try? await status(), current.daemonRunning, current.meetingState == .idle {
@@ -79,7 +77,7 @@ public final class CLIHexClient: HexClient {
             switch current.meetingState {
             case .idle:
                 return
-            case .recording where id != "latest" && current.meetingID != nil && current.meetingID != id:
+            case .recording where current.meetingID != nil && current.meetingID != id:
                 return
             case .unknown:
                 throw HexError.invalidResponse("Unknown meeting state after stop")
@@ -91,8 +89,9 @@ public final class CLIHexClient: HexClient {
     }
 
     public func fetchTranscript(id: String, fromMs: Int?) async throws -> [TranscriptSegment] {
+        guard MeetingSession.isValidID(id) else { throw HexError.invalidResponse("Missing meeting ID") }
         let binary = try requireBinary()
-        var args = ["meetings", "show", id.isEmpty ? "latest" : id, "--json"]
+        var args = ["meetings", "show", id, "--json"]
         if let fromMs, fromMs > 0 {
             let fromSeconds = fromMs / 1000
             args.append(contentsOf: ["--from", "\(fromSeconds)"])
@@ -101,7 +100,7 @@ public final class CLIHexClient: HexClient {
         guard result.exitCode == 0 else {
             throw HexError.commandFailed(code: result.exitCode, stderr: result.stderr)
         }
-        return try Self.parseTranscriptEntries(from: result.stdout)
+        return try Self.parseTranscriptEntries(from: result.stdout, meetingID: id)
     }
 
     public func transcriptStream(session: MeetingSession) -> AsyncThrowingStream<[TranscriptSegment], Error> {
@@ -222,17 +221,20 @@ public final class CLIHexClient: HexClient {
         return HexStatus(daemonRunning: runningFlag, meetingID: meetingID, meetingState: state)
     }
 
-    static func parseTranscriptEntries(from jsonString: String) throws -> [TranscriptSegment] {
+    static func parseTranscriptEntries(from jsonString: String, meetingID: String) throws -> [TranscriptSegment] {
         guard let data = jsonString.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
             throw HexError.invalidResponse("Invalid meetings show JSON")
         }
 
-        let rawEntries = (root["entries"] as? [[String: Any]])
+        if let meeting = root["meeting"] as? [String: Any], let id = meeting["id"] as? String, id != meetingID {
+            throw HexError.invalidResponse("Unexpected meeting ID")
+        }
+        guard let rawEntries = (root["entries"] as? [[String: Any]])
             ?? (root["segments"] as? [[String: Any]])
             ?? (root["turns"] as? [[String: Any]])
-            ?? []
+            else { throw HexError.invalidResponse("Missing transcript entries") }
 
         var segments: [TranscriptSegment] = []
         for entry in rawEntries {

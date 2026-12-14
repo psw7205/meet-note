@@ -59,247 +59,164 @@ public final class ProcessCommandRunner: CommandRunner {
             process.environment = environment
         }
 
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
-        let stdinPipe: Pipe?
-        if stdin != nil {
-            let pipe = Pipe()
-            process.standardInput = pipe
-            stdinPipe = pipe
-        } else {
-            process.standardInput = FileHandle.nullDevice
-            stdinPipe = nil
-        }
-
-        let state = TerminationState()
-
+        let execution = CommandExecution(process: process)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let ioGroup = DispatchGroup()
-                let dataBox = OutputDataBox()
-
-                let resumeOnce: @Sendable (Result<CommandResult, Error>) -> Void = { result in
-                    guard state.tryClaimResume() else { return }
-                    continuation.resume(with: result)
-                }
-
-                process.terminationHandler = { terminated in
-                    if let reason = state.markFinishedAndGetReason() {
-                        switch reason {
-                        case .cancelled:
-                            resumeOnce(.failure(CommandError.cancelled))
-                        case .timedOut(let seconds):
-                            resumeOnce(.failure(CommandError.timedOut(seconds: seconds)))
-                        }
-                        return
-                    }
-
-                    ioGroup.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
-                        if let reason = state.currentReason() {
-                            switch reason {
-                            case .cancelled:
-                                resumeOnce(.failure(CommandError.cancelled))
-                            case .timedOut(let seconds):
-                                resumeOnce(.failure(CommandError.timedOut(seconds: seconds)))
-                            }
-                            return
-                        }
-
-                        let (outData, errData) = dataBox.snapshot()
-                        let result = CommandResult(
-                            exitCode: terminated.terminationStatus,
-                            stdout: String(decoding: outData, as: UTF8.self),
-                            stderr: String(decoding: errData, as: UTF8.self)
-                        )
-                        resumeOnce(.success(result))
-                    }
-                }
-
-                state.setAbortCallback { reason in
-                    Self.forceTerminate(process)
-                    // Resume promptly even if a grandchild process inherited stdout/stderr and keeps pipes open.
-                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) {
-                        switch reason {
-                        case .cancelled:
-                            resumeOnce(.failure(CommandError.cancelled))
-                        case .timedOut(let seconds):
-                            resumeOnce(.failure(CommandError.timedOut(seconds: seconds)))
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    _ = state.markFinishedAndGetReason()
-                    resumeOnce(.failure(CommandError.launchFailed(error.localizedDescription)))
-                    return
-                }
-
-                // Re-check cancellation in case onCancel raced between Task.isCancelled and process.run().
-                if let reason = state.currentReason() {
-                    Self.forceTerminate(process)
-                    switch reason {
-                    case .cancelled:
-                        resumeOnce(.failure(CommandError.cancelled))
-                    case .timedOut(let seconds):
-                        resumeOnce(.failure(CommandError.timedOut(seconds: seconds)))
-                    }
-                    return
-                }
-
-                // Drain stdout and stderr concurrently so large outputs never deadlock on the 64KB pipe buffer.
-                ioGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    dataBox.setStdout(data)
-                    ioGroup.leave()
-                }
-
-                ioGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                    dataBox.setStderr(data)
-                    ioGroup.leave()
-                }
-
-                if let stdin, let stdinPipe {
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        let writer = stdinPipe.fileHandleForWriting
-                        // Suppress SIGPIPE if the child exits early before reading all stdin.
-                        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-                        try? writer.write(contentsOf: stdin)
-                        try? writer.close()
-                    }
-                }
-
-                if let timeout {
-                    let comps = timeout.components
-                    let seconds = max(1, Int(ceil(Double(comps.seconds) + Double(comps.attoseconds) / 1e18)))
-                    let delay = Double(comps.seconds) + Double(comps.attoseconds) / 1e18
-                    let timer = DispatchWorkItem {
-                        state.triggerAbort(.timedOut(seconds))
-                    }
-                    state.setTimer(timer)
-                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + max(0.01, delay), execute: timer)
-                }
+                execution.start(stdin: stdin, timeout: timeout, continuation: continuation)
             }
         } onCancel: {
-            state.triggerAbort(.cancelled)
+            execution.cancel()
         }
     }
+}
 
-    private static func forceTerminate(_ process: Process) {
-        guard process.isRunning else { return }
-        let pid = process.processIdentifier
-        process.terminate()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
-            if process.isRunning && pid > 0 {
-                kill(pid, SIGKILL)
+// All mutable state and pipe callbacks are confined to queue. A child can exit
+// before its descendants release the pipes, so EOF and exit are separate events.
+private final class CommandExecution: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.note.command")
+    private let process: Process
+    private var continuation: CheckedContinuation<CommandResult, Error>?
+    private var cancelled = false
+    private var timer: DispatchWorkItem?
+    private var readers: [Int32: DispatchSourceRead] = [:]
+    private var writer: DispatchSourceWrite?
+    private var written = 0
+    private var stdout = Data()
+    private var stderr = Data()
+    private var exitCode: Int32?
+
+    init(process: Process) {
+        self.process = process
+    }
+
+    func start(stdin: Data?, timeout: Duration?, continuation: CheckedContinuation<CommandResult, Error>) {
+        queue.async { [self] in
+            guard !cancelled else {
+                continuation.resume(throwing: CommandError.cancelled)
+                return
+            }
+            self.continuation = continuation
+            let out = Pipe()
+            let err = Pipe()
+            let input = stdin.map { _ in Pipe() }
+            process.standardOutput = out
+            process.standardError = err
+            process.standardInput = input ?? FileHandle.nullDevice
+            process.terminationHandler = { [weak self] child in
+                self?.didExit(child.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                finish(.failure(CommandError.launchFailed(error.localizedDescription)))
+                return
+            }
+
+            drain(out.fileHandleForReading, into: \.stdout)
+            drain(err.fileHandleForReading, into: \.stderr)
+            if let stdin, let input { write(stdin, to: input.fileHandleForWriting) }
+            if let timeout {
+                let parts = timeout.components
+                let delay = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+                let item = DispatchWorkItem { [weak self] in
+                    self?.abort(.timedOut(seconds: max(1, Int(ceil(delay)))))
+                }
+                timer = item
+                queue.asyncAfter(deadline: .now() + max(0, delay), execute: item)
             }
         }
     }
-}
 
-private final class OutputDataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stdout = Data()
-    private var stderr = Data()
-
-    func setStdout(_ data: Data) {
-        lock.lock()
-        stdout = data
-        lock.unlock()
-    }
-
-    func setStderr(_ data: Data) {
-        lock.lock()
-        stderr = data
-        lock.unlock()
-    }
-
-    func snapshot() -> (Data, Data) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (stdout, stderr)
-    }
-}
-
-private final class TerminationState: @unchecked Sendable {
-    enum StopReason: Sendable {
-        case cancelled
-        case timedOut(Int)
-    }
-
-    private let lock = NSLock()
-    private var finished = false
-    private var resumed = false
-    private var reason: StopReason?
-    private var timer: DispatchWorkItem?
-    private var abortCallback: (@Sendable (StopReason) -> Void)?
-
-    func setAbortCallback(_ callback: @escaping @Sendable (StopReason) -> Void) {
-        lock.lock()
-        abortCallback = callback
-        let existingReason = reason
-        let alreadyFinished = finished
-        lock.unlock()
-
-        if let existingReason, !alreadyFinished {
-            callback(existingReason)
+    func cancel() {
+        queue.async { [self] in
+            cancelled = true
+            abort(.cancelled)
         }
     }
 
-    func setTimer(_ item: DispatchWorkItem) {
-        lock.lock()
-        if finished || reason != nil {
-            item.cancel()
-        } else {
-            timer = item
+    private func didExit(_ status: Int32) {
+        queue.async { [self] in
+            exitCode = status
+            completeIfReady()
         }
-        lock.unlock()
     }
 
-    func triggerAbort(_ newReason: StopReason) {
-        lock.lock()
-        guard !finished, reason == nil else {
-            lock.unlock()
+    private func drain(_ handle: FileHandle, into output: ReferenceWritableKeyPath<CommandExecution, Data>) {
+        let fd = handle.fileDescriptor
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        readers[fd] = source
+        source.setCancelHandler { try? handle.close() }
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count > 0 {
+                self[keyPath: output].append(contentsOf: buffer.prefix(count))
+            } else if count == 0 {
+                self.readers.removeValue(forKey: fd)?.cancel()
+                self.completeIfReady()
+            } else if errno != EAGAIN && errno != EINTR {
+                self.abort(.launchFailed(String(cString: strerror(errno))))
+            }
+        }
+        source.resume()
+    }
+
+    private func write(_ data: Data, to handle: FileHandle) {
+        guard !data.isEmpty else {
+            try? handle.close()
             return
         }
-        reason = newReason
-        timer?.cancel()
-        timer = nil
-        let callback = abortCallback
-        lock.unlock()
-
-        callback?(newReason)
+        let fd = handle.fileDescriptor
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        writer = source
+        source.setCancelHandler { try? handle.close() }
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let count = data.withUnsafeBytes { bytes in
+                Darwin.write(fd, bytes.baseAddress?.advanced(by: self.written), bytes.count - self.written)
+            }
+            if count < 0 && (errno == EAGAIN || errno == EINTR) { return }
+            if count > 0 { self.written += count }
+            if count <= 0 || self.written == data.count {
+                self.writer?.cancel()
+                self.writer = nil
+            }
+        }
+        source.resume()
     }
 
-    func currentReason() -> StopReason? {
-        lock.lock()
-        defer { lock.unlock() }
-        return reason
+    private func completeIfReady() {
+        guard let exitCode, readers.isEmpty else { return }
+        finish(.success(CommandResult(
+            exitCode: exitCode, stdout: String(decoding: stdout, as: UTF8.self),
+            stderr: String(decoding: stderr, as: UTF8.self)
+        )))
     }
 
-    func tryClaimResume() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !resumed else { return false }
-        resumed = true
-        timer?.cancel()
-        timer = nil
-        return true
+    private func abort(_ error: CommandError) {
+        guard continuation != nil else { return }
+        if process.isRunning {
+            let pid = process.processIdentifier
+            process.terminate()
+            queue.asyncAfter(deadline: .now() + 0.2) { [process] in
+                if process.isRunning && pid > 0 { kill(pid, SIGKILL) }
+            }
+        }
+        finish(.failure(error))
     }
 
-    func markFinishedAndGetReason() -> StopReason? {
-        lock.lock()
-        defer { lock.unlock() }
-        finished = true
+    private func finish(_ result: Result<CommandResult, Error>) {
         timer?.cancel()
         timer = nil
-        return reason
+        for reader in readers.values { reader.cancel() }
+        readers.removeAll()
+        writer?.cancel()
+        writer = nil
+        continuation?.resume(with: result)
+        continuation = nil
     }
 }

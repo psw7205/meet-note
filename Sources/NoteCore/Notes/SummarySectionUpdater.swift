@@ -22,20 +22,23 @@ public enum SummarySectionUpdater {
             return String(updatedFM[..<start.upperBound]) + replacement + String(updatedFM[end.lowerBound...])
         }
 
-        guard let summaryHeading = updatedFM.range(of: "(?m)^##\\s+요약\\s*$", options: .regularExpression) else {
+        if let range = MarkdownCodec.sectionRange(in: updatedFM, heading: "## 요약") {
+            return updatedFM.replacingCharacters(in: range, with: "\n\(trimmedSummary)\n\n")
+        }
+        guard let transcript = updatedFM.range(of: #"(?m)^##[ \t]+전사 원문[ \t]*$"#, options: .regularExpression) else {
             throw NoteStoreError.invalidMarkdownStructure
         }
-        let afterHeading = updatedFM[summaryHeading.upperBound...]
-        if let nextHeading = afterHeading.range(of: "(?m)^##\\s+", options: .regularExpression) {
-            let prefix = String(updatedFM[..<summaryHeading.upperBound])
-            let tail = String(updatedFM[nextHeading.lowerBound...])
-            let body = trimmedSummary.isEmpty ? "\n\n" : "\n\(trimmedSummary)\n\n"
-            return prefix + body + tail
-        }
+        let section = ["## 요약", MarkdownCodec.summaryStartMarker, trimmedSummary, MarkdownCodec.summaryEndMarker, "", ""]
+        return String(updatedFM[..<transcript.lowerBound]) + section.joined(separator: "\n") + updatedFM[transcript.lowerBound...]
+    }
 
-        let prefix = String(updatedFM[..<summaryHeading.upperBound])
-        let body = trimmedSummary.isEmpty ? "\n" : "\n\(trimmedSummary)\n"
-        return prefix + body
+    static func updateStatus(in raw: String, status: NoteStatus, durationText: String? = nil) throws -> String {
+        try assertManaged(raw)
+        var updates = [("status", status.rawValue)]
+        if let durationText, !durationText.isEmpty {
+            updates.append(("duration", durationText))
+        }
+        return upsertFrontmatterFields(in: raw, updates: updates)
     }
 
     public static func replaceTranscript(
@@ -44,13 +47,7 @@ public enum SummarySectionUpdater {
         durationText: String?,
         status: NoteStatus
     ) throws -> String {
-        try assertManaged(rawMarkdown)
-
-        var updates: [(String, String)] = [("status", status.rawValue)]
-        if let durationText, !durationText.isEmpty {
-            updates.insert(("duration", durationText), at: 0)
-        }
-        let updatedFM = upsertFrontmatterFields(in: rawMarkdown, updates: updates)
+        let updatedFM = try updateStatus(in: rawMarkdown, status: status, durationText: durationText)
         let formatted = MarkdownCodec.formatSegments(segments)
 
         if let start = updatedFM.range(of: MarkdownCodec.transcriptStartMarker),
@@ -60,12 +57,10 @@ public enum SummarySectionUpdater {
             return String(updatedFM[..<start.upperBound]) + replacement + String(updatedFM[end.lowerBound...])
         }
 
-        guard let transcriptHeading = updatedFM.range(of: "(?m)^##\\s+전사 원문\\s*$", options: .regularExpression) else {
+        guard let range = MarkdownCodec.sectionRange(in: updatedFM, heading: "## 전사 원문") else {
             throw NoteStoreError.invalidMarkdownStructure
         }
-        let prefix = String(updatedFM[..<transcriptHeading.upperBound])
-        let body = formatted.isEmpty ? "\n" : "\n\(formatted)\n"
-        return prefix + body
+        return updatedFM.replacingCharacters(in: range, with: "\n\(formatted)\n\n")
     }
 
     public static func replaceTitle(in rawMarkdown: String, newTitle: String) throws -> String {
@@ -98,8 +93,8 @@ public enum SummarySectionUpdater {
             let fmLines = ["---"] + updates.map { "\($0.0): \($0.1)" } + ["---", ""]
             return fmLines.joined(separator: "\n") + markdown
         }
-        let headerLen = markdown.hasPrefix("---\r\n") ? 5 : 4
-        let startIdx = markdown.index(markdown.startIndex, offsetBy: headerLen)
+        let newline = markdown.hasPrefix("---\r\n") ? "\r\n" : "\n"
+        let startIdx = markdown.index(markdown.startIndex, offsetBy: 4)
         let remainder = markdown[startIdx...]
         guard let endRange = remainder.range(of: "(?m)^---\\s*$", options: .regularExpression) else {
             return markdown
@@ -120,7 +115,7 @@ public enum SummarySectionUpdater {
             }
         }
 
-        let rebuiltYAML = lines.joined(separator: "\n") + "\n"
+        let rebuiltYAML = lines.joined(separator: newline) + newline
         return String(markdown[..<startIdx]) + rebuiltYAML + String(markdown[endRange.lowerBound...])
     }
 }

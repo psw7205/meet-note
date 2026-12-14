@@ -48,9 +48,7 @@ public final class SummaryCoordinator {
                 guard currentNote.origin == .managed else { throw NoteStoreError.readOnlyExternalNote }
                 let transcriptInput = currentNote.transcriptMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !transcriptInput.isEmpty else { throw SummaryError.emptyTranscript }
-                _ = try await self.store.updateSummary(
-                    of: currentNote, summary: currentNote.summaryMarkdown, summarizer: preset.rawValue, status: .summarizing
-                )
+                _ = try await self.store.updateStatus(of: currentNote, to: .summarizing)
                 guard isCurrentRun() else { return }
                 self.onNotesChanged?()
                 try Task.checkCancellation()
@@ -81,11 +79,7 @@ public final class SummaryCoordinator {
                 }
                 let priorStatus: NoteStatus = currentNote.summaryMarkdown.isEmpty ? .transcribed : .done
                 do {
-                    _ = try await self.store.updateSummary(
-                        of: currentNote, summary: currentNote.summaryMarkdown,
-                        summarizer: cancelled ? currentNote.summarizer ?? preset.rawValue : preset.rawValue,
-                        status: cancelled ? priorStatus : .failed
-                    )
+                    _ = try await self.store.updateStatus(of: currentNote, to: cancelled ? priorStatus : .failed)
                 } catch {
                     if isCurrentRun() {
                         self.summaryErrors[note.id] = "요약 상태 저장 실패: \(error.localizedDescription)"
@@ -109,6 +103,9 @@ public final class SummaryCoordinator {
     }
 
     private func describeSummaryError(_ error: Error) -> String {
+        if (error as? NoteStoreError) == .contentChanged {
+            return "요약 중 원문이나 요약이 변경되어 덮어쓰지 않았습니다. 내용을 확인하고 다시 시도해 주세요."
+        }
         if let summaryError = error as? SummaryError {
             switch summaryError {
             case .cliNotFound(let name):

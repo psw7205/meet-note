@@ -3,6 +3,33 @@ import NoteCore
 import Testing
 
 struct CommandRunnerTests {
+    @Test func repeatedPollingReleasesPipeDescriptors() async throws {
+        func descriptorCount() throws -> Int {
+            try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
+        }
+        let before = try descriptorCount()
+        let runner = ProcessCommandRunner()
+        for _ in 0..<80 {
+            let result = try await runner.run(
+                executable: URL(fileURLWithPath: "/bin/echo"), arguments: ["poll"], timeout: .seconds(5)
+            )
+            #expect(result.stdout == "poll\n")
+        }
+        // Other suites can open files in the same test process.
+        #expect(try descriptorCount() < before + 32)
+    }
+
+    @Test func timeoutStillAppliesAfterParentExitsWithInheritedPipes() async {
+        let start = ContinuousClock.now
+        await #expect(throws: CommandError.timedOut(seconds: 1)) {
+            try await ProcessCommandRunner().run(
+                executable: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "/bin/sleep 3 & echo sent; exit 0"], timeout: .milliseconds(200)
+            )
+        }
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
     @Test func runsProcessWithStdinAndCapturesStdoutAndStderr() async throws {
         let runner = ProcessCommandRunner()
         let input = "안녕하세요, 실시간 전사 테스트입니다.\n두 번째 줄"

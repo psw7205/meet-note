@@ -158,6 +158,29 @@ struct CLIHexClientTests {
         }
     }
 
+    @Test func recordingRequiresAnExplicitIDAndNeverTargetsLatest() async throws {
+        let client = CLIHexClient(
+            runner: StubCommandRunner { _, args, _ in
+                #expect(args == ["meetings", "record", "--json"] || args == ["status", "--json"])
+                return CommandResult(exitCode: 0, stdout: "{}", stderr: "")
+            }, binaryURLProvider: { URL(fileURLWithPath: "/usr/bin/true") }, environmentProvider: { [:] }
+        )
+        await #expect(throws: HexError.self) { try await client.stopMeeting(id: "latest") }
+        await #expect(throws: HexError.self) { try await client.fetchTranscript(id: "", fromMs: nil) }
+        await #expect(throws: HexError.self) { try await client.startMeeting() }
+    }
+
+    @Test func startUsesJSONMeetingIDBeforePollingStatus() async throws {
+        let runner = StubCommandRunner { _, args, _ in
+            #expect(args == ["meetings", "record", "--json"])
+            return CommandResult(exitCode: 0, stdout: #"{"meeting":{"id":"actual"}}"#, stderr: "")
+        }
+        let client = CLIHexClient(
+            runner: runner, binaryURLProvider: { URL(fileURLWithPath: "/usr/bin/true") }, environmentProvider: { [:] }
+        )
+        #expect(try await client.startMeeting().id == "actual")
+    }
+
     @Test func startMeetingThrowsNotInstalledWhenBinaryMissing() async throws {
         let runner = StubCommandRunner { _, _, _ in
             CommandResult(exitCode: 0, stdout: "", stderr: "")

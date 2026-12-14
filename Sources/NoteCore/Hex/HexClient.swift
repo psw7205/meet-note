@@ -24,6 +24,10 @@ public struct MeetingSession: Equatable, Sendable {
     public let id: String
     public let startedAt: Date
 
+    static func isValidID(_ id: String) -> Bool {
+        !id.isEmpty && id != "latest" && !id.hasPrefix("-") && !id.contains(where: \.isWhitespace)
+    }
+
     public init(id: String, startedAt: Date) {
         self.id = id
         self.startedAt = startedAt

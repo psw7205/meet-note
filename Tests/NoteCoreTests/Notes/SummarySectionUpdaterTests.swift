@@ -3,6 +3,42 @@ import NoteCore
 import Testing
 
 struct SummarySectionUpdaterTests {
+    @Test func insertingMissingSummaryPreservesTranscriptAndFollowingSections() throws {
+        let body = "## 전사 원문\n[00:01] You: 첫 줄\n둘째 줄\n## 메모\n보존\n"
+        let updated = try SummarySectionUpdater.replaceSummary(
+            in: "# 회의\n\(body)", newSummary: "결론", summarizer: "custom", status: .done
+        )
+        #expect(updated.hasSuffix(body))
+        let note = MarkdownCodec.parse(markdown: updated, fileURL: URL(fileURLWithPath: "/a.md"), fallbackDate: .now)
+        #expect(note.summaryMarkdown == "결론")
+    }
+
+    @Test func replacingUnmarkedTranscriptStopsAtNextHeading() throws {
+        let tail = "## 메모\n보존\n"
+        let updated = try SummarySectionUpdater.replaceTranscript(
+            in: "# 회의\n## 전사 원문\n이전 내용\n\(tail)",
+            segments: [TranscriptSegment(offsetMs: 0, speaker: "You", text: "교체")],
+            durationText: "2s", status: .transcribed
+        )
+        #expect(updated.hasSuffix(tail))
+        #expect(updated.contains("You: 교체"))
+        #expect(!updated.contains("이전 내용"))
+    }
+
+    @Test func windowsNewlinesPreserveFirstFrontmatterKey() throws {
+        let raw = "---\r\nhex_id: abc\r\nstatus: recording\r\n---\r\n# 회의\r\n## 전사 원문\r\n내용\r\n"
+        let file = URL(fileURLWithPath: "/a.md")
+        #expect(MarkdownCodec.parse(markdown: raw, fileURL: file, fallbackDate: .now).hexID == "abc")
+        let updated = try SummarySectionUpdater.replaceSummary(
+            in: raw, newSummary: "요약", summarizer: "custom", status: .done
+        )
+        let note = MarkdownCodec.parse(markdown: updated, fileURL: file, fallbackDate: .now)
+        #expect(note.hexID == "abc")
+        #expect(note.status == .done)
+        #expect(note.transcriptMarkdown == "내용")
+        #expect(updated.hasSuffix("## 전사 원문\r\n내용\r\n"))
+    }
+
     @Test func replaceSummaryPreservesTranscriptByteForByteWithMarkers() throws {
         let transcriptBlock = """
         ## 전사 원문

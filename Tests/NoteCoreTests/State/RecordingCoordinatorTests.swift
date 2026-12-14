@@ -184,6 +184,39 @@ struct RecordingCoordinatorTests {
         await coordinator.stopRecording(settings: settings)
     }
 
+    @Test func reconnectRequiresExplicitStopBeforeFinalizingRecoveredRecording() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MarkdownNoteStore()
+        let note = try await store.createRecordingNote(in: dir, date: .now, title: "회의", hexID: "active")
+        let hex = FakeHexClient()
+        let coordinator = RecordingCoordinator(store: store, hexClient: hex)
+        coordinator.checkRecoverableSession(notes: [note], hexStatus: nil)
+        hex.currentStatus = HexStatus(daemonRunning: false, meetingID: nil, meetingState: .idle)
+        await coordinator.finalizeRecoveredSession(in: dir, settings: .default)
+        #expect(try await store.read(note).status == .recording)
+        hex.currentStatus = HexStatus(daemonRunning: true, meetingID: "active", meetingState: .recording)
+        await coordinator.finalizeRecoveredSession(in: dir, settings: .default)
+        #expect(hex.currentStatus.meetingState == .recording)
+        #expect(coordinator.recoverableSession?.needsStop == true)
+        #expect(try await store.read(note).status == .recording)
+        await coordinator.finalizeRecoveredSession(in: dir, settings: .default)
+        #expect(hex.currentStatus.meetingState == .idle)
+        #expect(try await store.read(note).status == .transcribed)
+    }
+
+    @Test func statusRefreshReconcilesPendingRecovery() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let note = try await MarkdownNoteStore().createRecordingNote(in: dir, date: .now, title: "회의", hexID: "active")
+        let coordinator = RecordingCoordinator(hexClient: FakeHexClient())
+        coordinator.checkRecoverableSession(notes: [note], hexStatus: nil)
+        coordinator.checkRecoverableSession(
+            notes: [note], hexStatus: HexStatus(daemonRunning: true, meetingID: "active", meetingState: .recording)
+        )
+        #expect(coordinator.recoverableSession?.needsStop == true)
+    }
+
     @Test func detectsCrashRecoverySessionFromUnfinishedRecordingNoteOrActiveHex() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -243,6 +276,46 @@ struct RecordingCoordinatorTests {
         let mergedN2 = try #require(merged.first(where: { $0.id == n2.id }))
         #expect(mergedN1.title == "편집 중인 로컬 제목")
         #expect(mergedN2.title == "외부에서 갱신된 다른 노트")
+    }
+
+    @Test func threeHourMeetingKeepsAllSpeechAcrossFlushAndFinalFetch() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MarkdownNoteStore()
+        let hex = FakeHexClient()
+        hex.startedAt = Date().addingTimeInterval(-3 * 3600)
+        let coordinator = RecordingCoordinator(store: store, hexClient: hex, flushDebounce: .milliseconds(20))
+        var settings = AppSettings.default
+        settings.autoSummarizeAfterRecording = false
+
+        await coordinator.startRecording(in: dir)
+        let file = try #require(coordinator.phase.activeNoteID)
+        let speech = (0..<5400).map { index in
+            TranscriptSegment(offsetMs: index * 2000, speaker: index.isMultiple(of: 2) ? "You" : "Them", text: "발언 \(index)")
+        }
+        for count in stride(from: 300, through: 5100, by: 300) {
+            hex.emitLive(Array(speech.prefix(count)))
+            await Task.yield()
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if try String(contentsOf: file, encoding: .utf8).contains("발언 5099") { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let pending = try #require(try await store.loadAll(in: dir).first)
+        #expect(pending.status == .recording)
+        #expect(pending.segments.count == 5100)
+        hex.finalTranscript = speech
+        await coordinator.stopRecording(settings: settings)
+
+        let saved = try #require(try await store.loadAll(in: dir).first)
+        #expect(saved.status == .transcribed)
+        #expect(saved.durationText == "3h 0m")
+        #expect(saved.segments.count == speech.count)
+        #expect(saved.segments.last?.text == "발언 5399")
+        #expect(saved.segments.last?.offsetMs == 10_798_000)
+        #expect(saved.transcriptMarkdown == MarkdownCodec.formatSegments(speech))
+        #expect(coordinator.recoverableSession == nil)
     }
 
     @Test func continuousSpeechStillFlushesToDiskPeriodicallyWithoutStarvation() async throws {
@@ -322,6 +395,39 @@ struct RecordingCoordinatorTests {
         hex.currentStatus = HexStatus(daemonRunning: true, meetingID: "hex-active", meetingState: .recording)
         coordinator.checkRecoverableSession(notes: try await store.loadAll(in: dir), hexStatus: hex.currentStatus)
         #expect(coordinator.recoverableSession?.note?.fileURL == matching.fileURL)
+    }
+
+    @Test func recoveryWithoutNewSpeechKeepsMixedTranscriptAndNotesVerbatim() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let body = "# 회의\n## 전사 원문\n[00:01] You: 첫 줄\n둘째 줄\n## 메모\n메모 원본\n"
+        let file = dir.appendingPathComponent("mixed.md")
+        try "---\nstatus: recording\n---\n\(body)".write(to: file, atomically: true, encoding: .utf8)
+        let store = MarkdownNoteStore()
+        let coordinator = RecordingCoordinator(store: store, hexClient: FakeHexClient())
+        coordinator.checkRecoverableSession(notes: try await store.loadAll(in: dir), hexStatus: nil)
+        var settings = AppSettings.default
+        settings.autoSummarizeAfterRecording = false
+        await coordinator.finalizeRecoveredSession(in: dir, settings: settings)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains("status: transcribed"))
+        #expect(saved.hasSuffix(body))
+    }
+
+    @Test(arguments: [true, false])
+    func externalSummaryEditSurvivesCancellationOrCompletion(cancel: Bool) async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("edited.md")
+        try "# 회의\n## 요약\n기존 요약\n## 전사 원문\n발언".write(to: file, atomically: true, encoding: .utf8)
+        let store = MarkdownNoteStore()
+        let note = try #require(try await store.loadAll(in: dir).first)
+        let coordinator = SummaryCoordinator(store: store, summarizer: EditingSummarizer(file: file, cancel: cancel))
+        await coordinator.summarize(note: note, preset: .custom, prompt: "요약", settings: .default)
+        let result = try await store.read(note)
+        #expect(result.summaryMarkdown == "외부에서 편집")
+        #expect(result.transcriptMarkdown == "발언")
+        #expect((coordinator.summaryErrors[note.id] == nil) == cancel)
     }
 
     @Test func cancellingSummaryRestoresSavedNoteStatus() async throws {
@@ -413,6 +519,7 @@ private final class SequencedFakeSummarizer: Summarizer, @unchecked Sendable {
 private final class FakeHexClient: HexClient, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncThrowingStream<[TranscriptSegment], Error>.Continuation?
+    var startedAt = Date()
     var fetchFails = false
     var stopFails = false
     var currentStatus = HexStatus(daemonRunning: true, meetingID: nil, meetingState: .idle)
@@ -423,7 +530,7 @@ private final class FakeHexClient: HexClient, @unchecked Sendable {
 
     func startMeeting() async throws -> MeetingSession {
         currentStatus = HexStatus(daemonRunning: true, meetingID: "fake-session-1", meetingState: .recording)
-        return MeetingSession(id: "fake-session-1", startedAt: Date())
+        return MeetingSession(id: "fake-session-1", startedAt: startedAt)
     }
 
     func stopMeeting(id: String) async throws {
@@ -469,4 +576,19 @@ private final class FakeSummarizer: Summarizer, @unchecked Sendable {
     func isAvailable(preset: SummarizerPresetID, customTemplate: String?) -> Bool {
         true
     }
+}
+
+private struct EditingSummarizer: Summarizer {
+    let file: URL
+    let cancel: Bool
+
+    func summarize(_ request: SummaryRequest) async throws -> String {
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        try raw.replacingOccurrences(of: "기존 요약", with: "외부에서 편집")
+            .write(to: file, atomically: true, encoding: .utf8)
+        if cancel { throw SummaryError.cancelled }
+        return "자동 요약"
+    }
+
+    func isAvailable(preset: SummarizerPresetID, customTemplate: String?) -> Bool { true }
 }

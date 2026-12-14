@@ -110,7 +110,7 @@ public enum MarkdownCodec {
         guard normalized.hasPrefix("---\n") || normalized.hasPrefix("---\r\n") else {
             return ([:], normalized)
         }
-        let startIdx = normalized.index(normalized.startIndex, offsetBy: normalized.hasPrefix("---\r\n") ? 5 : 4)
+        let startIdx = normalized.index(normalized.startIndex, offsetBy: 4)
         let remainder = normalized[startIdx...]
         guard let endRange = remainder.range(of: "(?m)^---\\s*$", options: .regularExpression) else {
             return ([:], normalized)
@@ -129,7 +129,7 @@ public enum MarkdownCodec {
         }
 
         var bodyStart = endRange.upperBound
-        while bodyStart < normalized.endIndex && (normalized[bodyStart] == "\r" || normalized[bodyStart] == "\n") {
+        while bodyStart < normalized.endIndex && normalized[bodyStart].isNewline {
             bodyStart = normalized.index(after: bodyStart)
         }
         return (dict, String(normalized[bodyStart...]))
@@ -156,26 +156,24 @@ public enum MarkdownCodec {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        guard let headingRange = body.range(of: "(?m)^\(NSRegularExpression.escapedPattern(for: heading))\\s*$", options: .regularExpression) else {
-            return ""
-        }
-        let afterHeading = body[headingRange.upperBound...]
-        let endBound: String.Index
-        if let nextHeading = afterHeading.range(of: "(?m)^##\\s+", options: .regularExpression) {
-            endBound = nextHeading.lowerBound
-        } else {
-            endBound = body.endIndex
-        }
-        return String(body[headingRange.upperBound..<endBound])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = sectionRange(in: body, heading: heading) else { return "" }
+        return String(body[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func sectionRange(in text: String, heading: String) -> Range<String.Index>? {
+        let pattern = "(?m)^" + NSRegularExpression.escapedPattern(for: heading) + "[ \\t]*$"
+        guard let header = text.range(of: pattern, options: .regularExpression) else { return nil }
+        let next = text[header.upperBound...].range(of: #"(?m)^##[ \t]+"#, options: .regularExpression)
+        return header.upperBound..<(next?.lowerBound ?? text.endIndex)
     }
 
     static func parseSegments(from transcriptMarkdown: String) -> [TranscriptSegment] {
         var result: [TranscriptSegment] = []
+        var occurrences: [String: Int] = [:]
         let pattern = #"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\]\s+([^:]+):\s*(.*)$"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
 
-        for (idx, rawLine) in transcriptMarkdown.split(whereSeparator: \.isNewline).enumerated() {
+        for rawLine in transcriptMarkdown.split(whereSeparator: \.isNewline) {
             let line = String(rawLine)
             let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
             guard let match = regex.firstMatch(in: line, range: nsRange) else { continue }
@@ -192,10 +190,14 @@ public enum MarkdownCodec {
                   let textRange = Range(match.range(at: 5), in: line)
             else { continue }
 
+            guard hours < Int.max / 3_600_000 - 1 else { continue }
             let offsetMs = ((hours * 3600) + (minutes * 60) + seconds) * 1000
             let speaker = String(line[spRange]).trimmingCharacters(in: .whitespaces)
             let text = String(line[textRange])
-            result.append(TranscriptSegment(id: "\(offsetMs)-\(speaker)-\(idx)", offsetMs: offsetMs, speaker: speaker, text: text))
+            let key = "\(offsetMs)-\(speaker)"
+            let occurrence = occurrences[key, default: 0]
+            occurrences[key] = occurrence + 1
+            result.append(TranscriptSegment(id: "\(key)-\(occurrence)", offsetMs: offsetMs, speaker: speaker, text: text))
         }
         return result
     }

@@ -130,15 +130,16 @@ public final class RecordingCoordinator {
 
         phase = .finalizing(noteID: noteID)
         await stopBackgroundRecordingTasks()
+        let latestNote = activeNote ?? note
         activeNote = nil
         recordingStartedAt = nil
         elapsedSeconds = 0
         resumeAutoScroll()
-        await finalize(note, sessionID: sessionID, duration: duration, settings: settings)
+        await finalize(latestNote, sessionID: sessionID, duration: duration, settings: settings)
     }
 
     private func finalize(_ note: MeetingNote, sessionID: String?, duration: String?, settings: AppSettings) async {
-        var segments = liveSegments.isEmpty ? note.segments : liveSegments
+        var segments = liveSegments
         if let sessionID {
             do {
                 let remote = try await hexClient.fetchTranscript(id: sessionID, fromMs: nil)
@@ -161,13 +162,18 @@ public final class RecordingCoordinator {
             }
         }
         liveSegments = segments
-        let seconds = (segments.last?.offsetMs ?? 0) / 1000
+        let seconds = (segments.last?.offsetMs ?? note.segments.last?.offsetMs ?? 0) / 1000
         let estimated = seconds > 0 ? seconds : max(0, Int(Date().timeIntervalSince(note.date)))
         do {
-            let saved = try await store.updateTranscript(
-                of: note, segments: segments, durationText: duration ?? Self.formatDuration(seconds: estimated),
-                status: .transcribed
-            )
+            let durationText = duration ?? Self.formatDuration(seconds: estimated)
+            let saved: MeetingNote
+            if segments.isEmpty {
+                saved = try await store.updateStatus(of: note, to: .transcribed, durationText: durationText)
+            } else {
+                saved = try await store.updateTranscript(
+                    of: note, segments: segments, durationText: durationText, status: .transcribed
+                )
+            }
             recoverableSession = nil
             liveSegments = []
             phase = .idle
@@ -190,21 +196,21 @@ public final class RecordingCoordinator {
     }
 
     public func checkRecoverableSession(notes: [MeetingNote], hexStatus: HexStatus?) {
-        guard phase == .idle, recoverableSession == nil else { return }
-        let recordingNotes = notes.filter { $0.origin == .managed && $0.status == .recording }
-        let activeHexID: String? = (hexStatus?.meetingState == .recording) ? hexStatus?.meetingID : nil
-
-        let matchedNote: MeetingNote?
-        if let activeHexID {
-            matchedNote = recordingNotes.first(where: { $0.hexID == activeHexID })
-        } else {
-            matchedNote = recordingNotes.first
+        guard phase == .idle else { return }
+        let activeID = hexStatus?.daemonRunning == true && hexStatus?.meetingState == .recording
+            ? hexStatus?.meetingID.flatMap { MeetingSession.isValidID($0) ? $0 : nil } : nil
+        if let pending = recoverableSession {
+            guard let id = pending.sessionID, hexStatus?.daemonRunning == true,
+                  activeID != nil || hexStatus?.meetingState == .idle else { return }
+            recoverableSession = RecoverableSession(note: pending.note, sessionID: id, needsStop: activeID == id)
+            return
         }
-
-        if matchedNote != nil || activeHexID != nil {
-            recoverableSession = RecoverableSession(
-                note: matchedNote, sessionID: activeHexID ?? matchedNote?.hexID, needsStop: activeHexID != nil
-            )
+        let note = notes.first {
+            $0.origin == .managed && $0.status == .recording && (activeID == nil || $0.hexID == activeID)
+        }
+        if note != nil || activeID != nil {
+            let id = activeID ?? note?.hexID.flatMap { MeetingSession.isValidID($0) ? $0 : nil }
+            recoverableSession = RecoverableSession(note: note, sessionID: id, needsStop: activeID != nil)
         }
     }
 
@@ -222,6 +228,19 @@ public final class RecordingCoordinator {
     public func resumeRecoveredSession(in directory: URL) async {
         guard phase == .idle, let recovery = recoverableSession, recovery.needsStop, let id = recovery.sessionID else { return }
         phase = .starting
+        do {
+            let status = try await hexClient.status()
+            guard status.daemonRunning, status.meetingState == .recording, status.meetingID == id else {
+                phase = .idle
+                checkRecoverableSession(notes: [], hexStatus: status)
+                lastError = "Hex에서 이 회의의 녹음 상태를 확인할 수 없습니다."
+                return
+            }
+        } catch {
+            lastError = describeHexError(error)
+            phase = .idle
+            return
+        }
         guard let note = await recoveryNote(recovery, in: directory) else {
             phase = .idle
             return
@@ -239,9 +258,26 @@ public final class RecordingCoordinator {
         guard phase == .idle, let recovery = recoverableSession else { return }
         phase = .starting
         lastError = nil
-        if recovery.needsStop, let id = recovery.sessionID {
+        if let id = recovery.sessionID {
             do {
-                try await hexClient.stopMeeting(id: id)
+                let status = try await hexClient.status()
+                guard status.daemonRunning else { throw HexError.daemonNotRunning }
+                switch status.meetingState {
+                case .recording where status.meetingID == id:
+                    if !recovery.needsStop {
+                        recoverableSession = RecoverableSession(note: recovery.note, sessionID: id, needsStop: true)
+                        lastError = "Hex에서 아직 녹음 중입니다. 녹음을 이어보거나 종료해 주세요."
+                        phase = .idle
+                        return
+                    }
+                    try await hexClient.stopMeeting(id: id)
+                case .idle:
+                    break
+                case .recording where status.meetingID.map(MeetingSession.isValidID) == true:
+                    break
+                default:
+                    throw HexError.invalidResponse("Meeting is not ready to finalize")
+                }
                 recoverableSession = RecoverableSession(note: recovery.note, sessionID: id, needsStop: false)
             } catch {
                 lastError = describeHexError(error)
