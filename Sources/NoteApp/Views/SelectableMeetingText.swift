@@ -13,18 +13,8 @@ struct SelectableMeetingText: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableDocumentContentTextView()
+        let scroll = Self.makeScrollView(isTranscript: content.isTranscript)
         let text = scroll.documentView as! NSTextView
-        scroll.drawsBackground = false
-        text.drawsBackground = false
-        text.isEditable = false
-        text.isSelectable = true
-        text.usesFindBar = false
-        text.usesFindPanel = false
-        text.textContainerInset = NSSize(width: 24, height: 12)
-        text.textContainer?.lineFragmentPadding = 0
-        text.setAccessibilityIdentifier("meeting.body")
-        text.setAccessibilityLabel(content.isTranscript ? "전사 원문" : "회의록 본문")
         if live != nil {
             text.delegate = context.coordinator
             NotificationCenter.default.addObserver(
@@ -36,6 +26,26 @@ struct SelectableMeetingText: NSViewRepresentable {
                 name: NSScrollView.didEndLiveScrollNotification, object: scroll
             )
         }
+        return scroll
+    }
+
+    static func makeScrollView(isTranscript: Bool) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        let text = scroll.documentView as! NSTextView
+        scroll.drawsBackground = false
+        text.drawsBackground = false
+        text.isEditable = false
+        text.isSelectable = true
+        text.isRichText = true
+        text.usesInspectorBar = false
+        text.usesRuler = false
+        text.usesFontPanel = false
+        text.usesFindBar = false
+        text.usesFindPanel = false
+        text.textContainerInset = NSSize(width: 24, height: 12)
+        text.textContainer?.lineFragmentPadding = 0
+        text.setAccessibilityIdentifier("meeting.body")
+        text.setAccessibilityLabel(isTranscript ? "전사 원문" : "회의록 본문")
         return scroll
     }
 

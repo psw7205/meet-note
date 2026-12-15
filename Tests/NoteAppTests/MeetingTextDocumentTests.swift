@@ -6,12 +6,28 @@ import Testing
 @MainActor
 struct MeetingTextDocumentTests {
     private func makeTextWindow() throws -> (NSWindow, NSTextView) {
-        let scroll = NSTextView.scrollableDocumentContentTextView()
+        let scroll = SelectableMeetingText.makeScrollView(isTranscript: true)
         scroll.frame = NSRect(x: 0, y: 0, width: 670, height: 460)
         let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = scroll
         let view = try #require(scroll.documentView as? NSTextView)
         return (window, view)
+    }
+
+    @Test func readOnlyMeetingTextDoesNotAttachEditorToolbar() throws {
+        let (window, view) = try makeTextWindow()
+        window.makeFirstResponder(view)
+        #expect(!view.isEditable)
+        #expect(view.isSelectable)
+        #expect(view.isRichText)
+        #expect(!view.usesInspectorBar)
+        #expect(!view.usesRuler)
+        #expect(!view.usesFontPanel)
+        #expect(!view.importsGraphics)
+        #expect(!view.allowsDocumentBackgroundColorChange)
+        #expect(!view.usesFindBar)
+        #expect(!view.usesFindPanel)
+        #expect(window.titlebarAccessoryViewControllers.isEmpty)
     }
 
     @Test func refreshingLiveSearchKeepsFollowingTheEndAfterResume() async throws {
