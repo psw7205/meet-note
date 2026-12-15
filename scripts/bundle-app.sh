@@ -17,4 +17,6 @@ codesign --verify --deep --strict "$APP"
 mkdir -p build
 rm -rf build/Note.app
 ditto "$APP" build/Note.app
+touch build/Note.app
+codesign --verify --deep --strict build/Note.app
 echo "Bundled: build/Note.app (SDK $LINKED_SDK)"

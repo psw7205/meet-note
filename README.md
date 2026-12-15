@@ -82,16 +82,16 @@ open /Applications/Note.app
 
 ## 업데이트하기
 
-녹음과 전사 저장, 진행 중인 요약이 끝나면 메뉴 막대에서 **Note 종료**를 선택합니다. 처음 설치할 때 소스를 다른 폴더에 내려받았다면 아래의 `~/meet-note`를 해당 경로로 바꿉니다.
+녹음과 전사 저장, 진행 중인 요약이 끝나면 다음 명령으로 새 릴리즈를 빌드하고 `/Applications/Note.app`을 교체한 뒤 다시 엽니다. 처음 설치할 때 소스를 다른 폴더에 내려받았다면 아래의 `~/meet-note`를 해당 경로로 바꿉니다.
 
 ```sh
-cd ~/meet-note && git pull --ff-only && ./scripts/bundle-app.sh
+cd ~/meet-note && git pull --ff-only && ./scripts/install-app.sh
 ```
 
-빌드에 실패하면 기존 설치본을 그대로 사용합니다. 성공하면 실행 위치에 따라 다음과 같이 진행합니다.
+`install-app.sh`는 먼저 `./scripts/bundle-app.sh`로 Release 앱을 빌드하고 서명을 검증합니다. 빌드에 실패하면 기존 설치본과 실행 중인 앱을 건드리지 않습니다. 성공하면 실행 중인 Release Note의 정상 종료를 기다린 뒤 `/Applications/Note.app`을 교체하고 다시 엽니다. 교체를 마친 뒤 앱을 열지 않으려면 `--no-open`을 붙입니다.
 
-- **응용 프로그램에 설치한 경우**에는 `open -R ~/meet-note/build/Note.app`으로 새 앱을 찾습니다. Finder에서 **응용 프로그램** 폴더로 복사하고 기존 Note를 **대치**합니다. 응용 프로그램 폴더에서 Note를 엽니다.
-- **빌드 폴더에서 실행하는 경우**에는 `open ~/meet-note/build/Note.app`으로 새 앱을 엽니다.
+- **응용 프로그램 폴더에 쓰기 권한이 없는 경우**에는 `./scripts/bundle-app.sh`만 실행한 뒤 `open -R ~/meet-note/build/Note.app`으로 새 앱을 찾습니다. 메뉴 막대에서 **Note 종료**를 선택하고 Finder에서 **응용 프로그램** 폴더로 복사해 기존 Note를 **대치**합니다.
+- **빌드 폴더에서 실행하는 경우**에는 `./scripts/bundle-app.sh && open ~/meet-note/build/Note.app`으로 새 앱을 엽니다.
 
 앱을 교체해도 설정 파일(`~/.config/note/config.json`)과 회의록 저장 폴더는 그대로 유지됩니다.
 

@@ -13,6 +13,7 @@ Note는 macOS 27 이상에서 Hex로 회의를 녹음하고 전사와 요약을 
 
 - `open Note.xcodeproj`로 Xcode를 열고 `Note` 스킴에서 Run을 선택한다. 녹음을 확인하려면 Hex를 실행하고, 요약을 확인하려면 앱 설정에서 사용할 CLI를 선택한다.
 - `./scripts/bundle-app.sh`는 Release 앱을 빌드하고 연결된 macOS SDK와 코드 서명을 검증한 뒤 기존 `build/Note.app`을 교체한다.
+- `./scripts/install-app.sh`는 `bundle-app.sh` 실행에 성공하면 실행 중인 Release Note(`com.note.meetingnotes`)의 정상 종료를 기다린 뒤 `/Applications/Note.app`을 교체하고 다시 연다. `--no-open`으로 재실행을 생략할 수 있다.
 
 Debug와 Release는 일반 실행 시 설정과 회의 폴더를 공유한다. 파일 변경을 수동으로 검증할 때는 임시 폴더를 사용한다.
 
