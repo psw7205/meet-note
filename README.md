@@ -13,7 +13,7 @@ Note는 macOS 27 이상에서 실행됩니다. 녹음과 전사에는 Hex가 필
 3. 터미널에서 다음 명령을 실행합니다. 소스는 홈 폴더의 `meet-note`에 저장됩니다. 이미 내려받았다면 [업데이트하기](#업데이트하기)를 참고하세요.
 
 ```sh
-git clone https://github.com/psw7205/meet-note.git ~/meet-note &&
+git clone https://github.com/sangwoo-kr/meet-note.git ~/meet-note &&
 cd ~/meet-note &&
 ./scripts/bundle-app.sh
 ```
@@ -133,4 +133,4 @@ xcodebuild test -project Note.xcodeproj -scheme Note -destination 'platform=macO
 
 [MIT License](LICENSE)
 
-Copyright (c) 2026 psw7205
+Copyright (c) 2026 sangwoo-kr
